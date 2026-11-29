@@ -16,7 +16,19 @@ SDPO_DIR="${SDPO_DIR:-$ROOT_DIR/SDPO}"
 DATA_DIR="${DATA_DIR:-$SDPO_DIR/datasets/mAceReason-Math}"
 ENV_DIR="${SDPO_ENV:-$HOME/environments/sdpo}"
 MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
-EXPERIMENT="${EXPERIMENT:-macereason-math-sdpo-all14}"
+# Vanilla policy loss uses the same math reward and GRPO advantages.
+POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
+case "$POLICY_LOSS_MODE" in
+    sdpo) training_method=SDPO; experiment_prefix=""; method_suffix="-sdpo" ;;
+    vanilla) training_method=GRPO; experiment_prefix="GRPO-"; method_suffix="" ;;
+    *)
+        printf '%s\n' 'ERROR: POLICY_LOSS_MODE must be sdpo or vanilla.' >&2
+        exit 1
+        ;;
+esac
+source "$SDPO_DIR/scripts/macereason_training.sh"
+model_tag="$(macereason_model_tag "$MODEL_PATH")"
+EXPERIMENT="${EXPERIMENT:-${experiment_prefix}macereason-math-${model_tag}${method_suffix}-all14}"
 CACHE_DIR="${CACHE_DIR:-$ROOT_DIR/.cache/huggingface}"
 CHECKPOINT_DIR="${CHECKPOINT_DIR:-$SDPO_DIR/checkpoints/$EXPERIMENT}"
 
@@ -41,6 +53,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONBUFFERED=1
+set_macereason_triton_cache || exit 1
 
 if [[ ! -f "$DATA_DIR/train.parquet" || ! -f "$DATA_DIR/test.parquet" ]]; then
     echo "Missing prepared data under $DATA_DIR" >&2
@@ -61,13 +74,15 @@ ulimit -c 0
 cd "$SDPO_DIR"
 mkdir -p "$CHECKPOINT_DIR" "$HF_HOME" "$HF_DATASETS_CACHE"
 
-echo "Starting SDPO multilingual training"
+echo "Starting $training_method multilingual training"
 echo "Model: $MODEL_PATH"
 echo "Data: $DATA_DIR"
 echo "Experiment: $EXPERIMENT"
 echo "Checkpoint directory: $CHECKPOINT_DIR"
 
 python -m verl.trainer.main_ppo --config-name sdpo \
+    "algorithm.norm_adv_by_std_in_grpo=False" \
+    "actor_rollout_ref.actor.policy_loss.loss_mode=$POLICY_LOSS_MODE" \
     "vars.dir=$SDPO_DIR" \
     "vars.task=$TASK" \
     "data.train_files=[$DATA_DIR/train.parquet]" \

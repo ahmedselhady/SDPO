@@ -54,7 +54,21 @@ for language in "${language_codes[@]}"; do
     seen_languages+="$language,"
 done
 
+# Vanilla policy loss uses the same math reward and GRPO advantages.
+POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
+case "$POLICY_LOSS_MODE" in
+    sdpo) training_method=SDPO; experiment_prefix=""; method_suffix="" ;;
+    vanilla) training_method=GRPO; experiment_prefix="GRPO-"; method_suffix="" ;;
+    *)
+        printf '%s\n' 'ERROR: POLICY_LOSS_MODE must be sdpo or vanilla.' >&2
+        exit 1
+        ;;
+esac
+
 reference_language="${SOLUTION_REFERENCE_LANGUAGE:-en_only}"
+if [[ "$POLICY_LOSS_MODE" == vanilla ]]; then
+    reference_language=any
+fi
 if [[ "$reference_language" != en_only && "$reference_language" != any ]]; then
     printf '%s\n' 'ERROR: SOLUTION_REFERENCE_LANGUAGE must be en_only or any.' >&2
     exit 1
@@ -76,13 +90,20 @@ CONTAINER_IMAGE="${SDPO_CONTAINER_IMAGE:-/scratch/asalem/SDPO-qwen35-vllm-0.19.1
 CONTAINER_ENV="${SDPO_CONTAINER_ENV:-/scratch/asalem/SDPO-qwen35-container-venv}"
 MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
 TEACHER_PROMPT_TOKENS=10752
+MAX_RESPONSE_TOKENS="${MAX_RESPONSE_TOKENS:-8192}"
+ROLLOUTS_PER_PROMPT="${ROLLOUTS_PER_PROMPT:-32}"
+if [[ ! "$MAX_RESPONSE_TOKENS" =~ ^[1-9][0-9]*$ || ! "$ROLLOUTS_PER_PROMPT" =~ ^([2-9]|[1-9][0-9]+)$ ]]; then
+    printf 'ERROR: MAX_RESPONSE_TOKENS must be positive and ROLLOUTS_PER_PROMPT must be at least 2.\n' >&2
+    exit 1
+fi
+MAX_MODEL_LEN=$((TEACHER_PROMPT_TOKENS + MAX_RESPONSE_TOKENS))
 SDPO_ALPHA="${SDPO_ALPHA:-1}"
 if [[ ! "$SDPO_ALPHA" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
     printf 'ERROR: SDPO_ALPHA must be a decimal between 0 and 1.\n' >&2
     exit 1
 fi
 alpha_tag=""
-if [[ "$SDPO_ALPHA" != 0.5 ]]; then
+if [[ "$POLICY_LOSS_MODE" == sdpo && "$SDPO_ALPHA" != 0.5 ]]; then
     alpha_tag="-alpha${SDPO_ALPHA}"
 fi
 LEARNING_RATE="${LEARNING_RATE:-3e-6}"
@@ -97,6 +118,9 @@ case "${USE_KL_LOSS,,}" in
         ;;
 esac
 GRPO_ON_SUCCESS="${GRPO_ON_SUCCESS:-False}"
+if [[ "$POLICY_LOSS_MODE" == vanilla ]]; then
+    GRPO_ON_SUCCESS=False
+fi
 case "${GRPO_ON_SUCCESS,,}" in
     true) grpo_success_tag="-gs" ;;
     false) grpo_success_tag="" ;;
@@ -105,9 +129,16 @@ case "${GRPO_ON_SUCCESS,,}" in
         exit 1
         ;;
 esac
-EXPERIMENT="${EXPERIMENT:-macereason-math-${DATASET_TAG}-nemotron-1.5b-lr${LEARNING_RATE}-${kl_tag}-full-ref${TEACHER_PROMPT_TOKENS}-k512-frozen}"
+checkpoint_suffix=""
+if [[ "$POLICY_LOSS_MODE" == sdpo ]]; then
+    method_suffix="-full-ref${TEACHER_PROMPT_TOKENS}-k512-frozen"
+    checkpoint_suffix="-$reference_language${alpha_tag}${grpo_success_tag}"
+fi
+source "$SDPO_DIR/scripts/macereason_training.sh"
+model_tag="$(macereason_model_tag "$MODEL_PATH")"
+EXPERIMENT="${EXPERIMENT:-${experiment_prefix}macereason-math-${DATASET_TAG}-${model_tag}-lr${LEARNING_RATE}-${kl_tag}${method_suffix}}"
 CACHE_DIR="${CACHE_DIR:-/scratch/asalem/.cache/huggingface}"
-CHECKPOINT_DIR="${CHECKPOINT_DIR:-$SDPO_DIR/checkpoints/$EXPERIMENT-$reference_language${alpha_tag}${grpo_success_tag}}"
+CHECKPOINT_DIR="${CHECKPOINT_DIR:-$SDPO_DIR/checkpoints/$EXPERIMENT${checkpoint_suffix}}"
 ROLLOUT_DATA_DIR="${ROLLOUT_DATA_DIR:-$CHECKPOINT_DIR/rollouts}"
 LOG_TEACHER_PROMPTS="${LOG_TEACHER_PROMPTS:-3}"
 
@@ -132,6 +163,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONUNBUFFERED=1
+set_macereason_triton_cache || exit 1
 # Ray needs 12 CPUs for the four GPU workers, plus CPUs for the trainer.
 RAY_NUM_CPUS="${SLURM_CPUS_PER_TASK:-16}"
 RAY_OBJECT_STORE_MEMORY=$((20 * 1024 * 1024 * 1024))
@@ -178,7 +210,7 @@ mkdir -p "$DATA_DIR" "$CHECKPOINT_DIR" "$HF_HOME" "$HF_DATASETS_CACHE"
     --seed 42
 "$NOTIFY" "Dataset preparation complete" || true
 
-"$NOTIFY" "🚀 $TAG Starting SDPO multilingual subset training" || true
+"$NOTIFY" "🚀 $TAG Starting $training_method multilingual subset training" || true
 "$NOTIFY" "🚀 $TAG Model: $MODEL_PATH" || true
 "$NOTIFY" "🚀 $TAG Data: $DATA_DIR" || true
 "$NOTIFY" "🚀 $TAG Experiment: $EXPERIMENT" || true
@@ -191,11 +223,15 @@ printf 'Training rollout dumps: %s\n' "$ROLLOUT_DATA_DIR"
 "$NOTIFY" "Ray resources: cpus=$RAY_NUM_CPUS object_store_memory=${RAY_OBJECT_STORE_MEMORY}B" || true
 training_status=0
 "${python_cmd[@]}" -m verl.trainer.main_ppo --config-name sdpo \
+    "algorithm.norm_adv_by_std_in_grpo=False" \
+    "actor_rollout_ref.actor.policy_loss.loss_mode=$POLICY_LOSS_MODE" \
     "vars.dir=$SDPO_DIR" \
     "vars.task=$TASK" \
     "data.train_files=[$DATA_DIR/train.parquet]" \
     "data.val_files=[$DATA_DIR/test.parquet]" \
     "data.train_batch_size=$TRAIN_BATCH_SIZE" \
+    "data.max_response_length=$MAX_RESPONSE_TOKENS" \
+    "max_model_len=$MAX_MODEL_LEN" \
     "data.dataloader_num_workers=$DATALOADER_NUM_WORKERS" \
     "data.parallel_group_batching.enabled=True" \
     "data.parallel_group_batching.group_key=parallel_id" \
@@ -205,12 +241,12 @@ training_status=0
     "actor_rollout_ref.actor.fsdp_config.use_meta_init=False" \
     "actor_rollout_ref.ref.fsdp_config.use_meta_init=False" \
     "actor_rollout_ref.rollout.tensor_model_parallel_size=1" \
-    "actor_rollout_ref.rollout.n=32" \
+    "actor_rollout_ref.rollout.n=$ROLLOUTS_PER_PROMPT" \
     "actor_rollout_ref.actor.ppo_mini_batch_size=$TRAIN_BATCH_SIZE" \
     "actor_rollout_ref.actor.optim.lr=$LEARNING_RATE" \
     "actor_rollout_ref.actor.use_kl_loss=$USE_KL_LOSS" \
     "actor_rollout_ref.actor.kl_loss_coef=$KL_LOSS_COEF" \
-    "actor_rollout_ref.actor.calculate_entropy=True" \
+    "actor_rollout_ref.actor.calculate_entropy=${CALCULATE_ENTROPY:-True}" \
     "actor_rollout_ref.actor.entropy_coeff=0" \
     "actor_rollout_ref.actor.self_distillation.remove_thinking_from_demonstration=False" \
     "actor_rollout_ref.actor.self_distillation.reference_reasoning_only=False" \

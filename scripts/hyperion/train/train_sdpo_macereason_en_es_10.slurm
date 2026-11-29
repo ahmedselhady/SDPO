@@ -44,13 +44,17 @@ TEACHER_PROMPT_TOKENS=10752
 POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
 case "$POLICY_LOSS_MODE" in
     sdpo)
+        training_method=SDPO
+        experiment_prefix=""
         experiment_suffix="-full-ref${TEACHER_PROMPT_TOKENS}"
         dataset_suffix="${experiment_suffix}-gs"
         GRPO_ON_SUCCESS="${GRPO_ON_SUCCESS:-True}"
         ;;
     vanilla)
-        experiment_suffix="-grpo"
-        dataset_suffix="$experiment_suffix"
+        training_method=GRPO
+        experiment_prefix="GRPO-"
+        experiment_suffix=""
+        dataset_suffix="-grpo"
         GRPO_ON_SUCCESS=False
         ;;
     *) fail "POLICY_LOSS_MODE must be sdpo or vanilla." ;;
@@ -61,7 +65,9 @@ case "${GRPO_ON_SUCCESS,,}" in
     *) fail "GRPO_ON_SUCCESS must be True or False." ;;
 esac
 DATA_DIR="${DATA_DIR:-$SDPO_DIR/datasets/mAceReason-Math-en-es-10$dataset_suffix}"
-EXPERIMENT="${EXPERIMENT:-macereason-math-en-es-10-nemotron-1.5b$experiment_suffix}${grpo_success_tag}"
+source "$SDPO_DIR/scripts/macereason_training.sh"
+model_tag="$(macereason_model_tag "$MODEL_PATH")"
+EXPERIMENT="${EXPERIMENT:-${experiment_prefix}macereason-math-en-es-10-${model_tag}$experiment_suffix}${grpo_success_tag}"
 CACHE_DIR="${CACHE_DIR:-/scratch/asalem/.cache/huggingface}"
 CHECKPOINT_DIR="${CHECKPOINT_DIR:-$SDPO_DIR/checkpoints/$EXPERIMENT}"
 
@@ -84,6 +90,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONUNBUFFERED=1
+set_macereason_triton_cache || exit 1
 RAY_NUM_CPUS="${SLURM_CPUS_PER_TASK:-8}"
 RAY_OBJECT_STORE_MEMORY=$((20 * 1024 * 1024 * 1024))
 # Run loading in the trainer process by default to avoid worker teardown errors.
@@ -127,7 +134,7 @@ mkdir -p "$DATA_DIR" "$CHECKPOINT_DIR" "$HF_HOME" "$HF_DATASETS_CACHE"
     --seed 42
 "$NOTIFY" "Dataset preparation complete" || true
 
-"$NOTIFY" "🚀 $TAG Starting SDPO English/Spanish training (10 steps)" || true
+"$NOTIFY" "🚀 $TAG Starting $training_method English/Spanish training (10 steps)" || true
 "$NOTIFY" "🚀 $TAG Model: $MODEL_PATH" || true
 "$NOTIFY" "🚀 $TAG Data: $DATA_DIR" || true
 "$NOTIFY" "🚀 $TAG Experiment: $EXPERIMENT" || true
@@ -136,6 +143,7 @@ mkdir -p "$DATA_DIR" "$CHECKPOINT_DIR" "$HF_HOME" "$HF_DATASETS_CACHE"
 "$NOTIFY" "Launching verl.trainer.main_ppo; live training progress follows" || true
 "$NOTIFY" "Ray resources: cpus=$RAY_NUM_CPUS object_store_memory=${RAY_OBJECT_STORE_MEMORY}B" || true
 "$SDPO_PYTHON" -m verl.trainer.main_ppo --config-name sdpo \
+    "algorithm.norm_adv_by_std_in_grpo=False" \
     "vars.dir=$SDPO_DIR" \
     "vars.task=$TASK" \
     "data.train_files=[$DATA_DIR/train.parquet]" \

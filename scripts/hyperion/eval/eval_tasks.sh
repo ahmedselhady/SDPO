@@ -37,7 +37,13 @@ MMLU_PROX_TASKS=(
     "mmlu_prox_zh"
 )
 
+POLYMATH_TASKS=(
+    polymath_{en,zh,ar,bn,de,es,fr,id,it,ja,ko,ms,pt,ru,sw,te,th,vi}_{low,medium,high,top}
+)
+
 EVAL_TASKS=(
-    "${MACEREASON_TASKS[@]}"
+    # "${MACEREASON_TASKS[@]}"
+    "${MGPQA_TASKS[@]}"
+    "${POLYMATH_TASKS[@]}"
 )
     # "${MMLU_PROX_TASKS[@]}"

@@ -20,12 +20,16 @@ mkdir -p .slurm
 
 # The publisher keeps each run's default revision (main) on its latest checkpoint.
 models=(
+    # "ahmedselhady/XSDPO-Nemotron-1.5B-500x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1"
+    # "ahmedselhady/XSDPO-Nemotron-1.5B-750x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1.0"
+    # "ahmedselhady/XSDPO-Nemotron-1.5B-300x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1"
+    "ahmedselhady/XSDPO-Qwen3.5-4B-300x5-bn-en-es-te-th-8gpu-g4-n8-r4096-lr3e-6-kl0.001-ref10752-k512-gs"
+    "ahmedselhady/XSDPO-Nemotron-1.5B-1000x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1.0-gs"
+
+    #----- ignore these for now, they are not the latest checkpoints -----
+    # "ahmedselhady/XSDPO-Nemotron-1.5B-500x5-lr3e-6-kl0.001-reasoning-ref10752-k512-gs-en_only"
     # "ahmedselhady/XSDPO-Nemotron-1.5B-1500x2-en-bn-lr3e-6-kl0.001-reasoning-ref10752-k512-gs-en_only"
     # "ahmedselhady/XSDPO-Nemotron-1.5B-1500x2-en-bn-lr3e-6-no-kl-en"
-    "ahmedselhady/XSDPO-Nemotron-1.5B-300x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1"
-    "ahmedselhady/XSDPO-Nemotron-1.5B-500x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1"
-    "ahmedselhady/XSDPO-Nemotron-1.5B-750x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en_only-alpha1.0"
-    # "ahmedselhady/XSDPO-Nemotron-1.5B-500x5-lr3e-6-kl0.001-reasoning-ref10752-k512-gs-en_only"
 )
 
 task_count="${#EVAL_TASKS[@]}"
