@@ -292,6 +292,7 @@ class AgentLoopBase(ABC):
             )
             prompt_ids = model_inputs.pop("input_ids").squeeze(0).tolist()
         else:
+            apply_kwargs = {**self.apply_chat_template_kwargs, "return_dict": False}
             prompt_ids = await self.loop.run_in_executor(
                 None,
                 lambda: self.tokenizer.apply_chat_template(
@@ -299,7 +300,7 @@ class AgentLoopBase(ABC):
                     tools=tools,
                     add_generation_prompt=True,
                     tokenize=True,
-                    **self.apply_chat_template_kwargs,
+                    **apply_kwargs,
                 ),
             )
 
@@ -644,6 +645,9 @@ class AgentLoopWorker:
 
         images = output.multi_modal_data.get("images")
         videos = output.multi_modal_data.get("videos")
+        if self.processor.config.model_type == "qwen3_5" and not images and not videos:
+            return multi_modal_inputs
+
         # split the videos and according metadatas
         if videos is not None:
             videos, video_metadatas = zip(*videos, strict=False)
@@ -678,6 +682,8 @@ class AgentLoopWorker:
 
         image_grid_thw = multi_modal_inputs.get("image_grid_thw")
         video_grid_thw = multi_modal_inputs.get("video_grid_thw")
+        if self.processor.config.model_type == "qwen3_5" and image_grid_thw is None and video_grid_thw is None:
+            return compute_position_id_with_mask(attention_mask)
 
         # Model's get_rope_index has been dynamically bind to the processor.
         vision_position_ids, _ = self.processor.get_rope_index(

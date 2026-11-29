@@ -32,7 +32,19 @@ DATA_DIR="${DATA_DIR:-$SDPO_DIR/datasets/mAceReason-Math-500x14}"
 SOURCE_DATASET="${SOURCE_DATASET:-ahmedselhady/mAceReason-Math}"
 ENV_DIR="${SDPO_ENV:-$HOME/environments/sdpo}"
 MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
-EXPERIMENT="${EXPERIMENT:-macereason-math-500x14-nemotron-1.5b}"
+# Vanilla policy loss uses the same math reward and GRPO advantages.
+POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
+case "$POLICY_LOSS_MODE" in
+    sdpo) training_method=SDPO; experiment_prefix=""; method_suffix="" ;;
+    vanilla) training_method=GRPO; experiment_prefix="GRPO-"; method_suffix="" ;;
+    *)
+        printf '%s\n' 'ERROR: POLICY_LOSS_MODE must be sdpo or vanilla.' >&2
+        exit 1
+        ;;
+esac
+source "$SDPO_DIR/scripts/macereason_training.sh"
+model_tag="$(macereason_model_tag "$MODEL_PATH")"
+EXPERIMENT="${EXPERIMENT:-${experiment_prefix}macereason-math-500x14-${model_tag}${method_suffix}}"
 CACHE_DIR="${CACHE_DIR:-$ROOT_DIR/.cache/huggingface}"
 CHECKPOINT_DIR="${CHECKPOINT_DIR:-$SDPO_DIR/checkpoints/$EXPERIMENT}"
 
@@ -57,6 +69,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONBUFFERED=1
+set_macereason_triton_cache || exit 1
 
 
 
@@ -81,7 +94,7 @@ python data/prepare_macereason_math.py \
     --max-train-groups 500 \
     --seed 42
 
-$NOTIFY "🚀 $TAG Starting SDPO multilingual subset training"
+$NOTIFY "🚀 $TAG Starting $training_method multilingual subset training"
 $NOTIFY "🚀 $TAG Model: $MODEL_PATH"
 $NOTIFY "🚀 $TAG Data: $DATA_DIR"
 $NOTIFY "🚀 $TAG Experiment: $EXPERIMENT"
@@ -89,6 +102,8 @@ $NOTIFY "🚀 $TAG Checkpoint directory: $CHECKPOINT_DIR"
 
 $NOTIFY "🚀 $TAG started training"
 python -m verl.trainer.main_ppo --config-name sdpo \
+    "algorithm.norm_adv_by_std_in_grpo=False" \
+    "actor_rollout_ref.actor.policy_loss.loss_mode=$POLICY_LOSS_MODE" \
     "vars.dir=$SDPO_DIR" \
     "vars.task=$TASK" \
     "data.train_files=[$DATA_DIR/train.parquet]" \

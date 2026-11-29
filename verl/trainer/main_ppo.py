@@ -129,8 +129,18 @@ class TaskRunner:
         self_distillation_cfg = config.actor_rollout_ref.actor.get("self_distillation", None)
         loss_mode = config.actor_rollout_ref.actor.policy_loss.get("loss_mode", "vanilla")
         self_distillation_needs_ref = self_distillation_cfg is not None and loss_mode == "sdpo"
+        if self_distillation_needs_ref and self_distillation_cfg.get("grpo_on_success", False):
+            if config.algorithm.adv_estimator != "grpo":
+                raise ValueError("SDPO grpo_on_success requires algorithm.adv_estimator=grpo.")
         if self_distillation_needs_ref and need_reference_policy(config):
-            raise ValueError("SDPO cannot share the reference policy with KL regularization.")
+            model = config.actor_rollout_ref.model
+            lora_rank = max(model.get("lora", {}).get("rank", 0), model.get("lora_rank", 0))
+            if config.actor_rollout_ref.actor.strategy not in {"fsdp", "fsdp2"} or (
+                lora_rank > 0 or model.get("lora_adapter_path") is not None
+            ):
+                raise ValueError("SDPO with KL requires full-parameter FSDP training and a separate reference policy.")
+            # ActorRolloutRef owns the SDPO teacher. add_ref_policy_worker registers
+            # a separate RefPolicy role whose weights remain frozen for KL.
         if self_distillation_needs_ref and use_legacy_worker_impl == "disable":
             raise ValueError(
                 "SDPO requires the legacy worker implementation to colocate the teacher."
@@ -353,7 +363,11 @@ class TaskRunner:
             is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
-        train_sampler = create_rl_sampler(config.data, train_dataset)
+        # Parallel-group batching supplies its own batch sampler and cannot be
+        # combined with a row-level sampler.
+        train_sampler = None
+        if not config.data.get("parallel_group_batching", {}).get("enabled", False):
+            train_sampler = create_rl_sampler(config.data, train_dataset)
 
         # Initialize the PPO trainer.
         trainer = RayPPOTrainer(

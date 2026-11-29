@@ -296,10 +296,9 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             AutoModel,
             AutoModelForCausalLM,
             AutoModelForImageTextToText,
-            AutoModelForVision2Seq,
         )
 
-        from verl.utils.model import get_generation_config, print_model_size, update_model_config
+        from verl.utils.model import AutoModelForVision2Seq, get_generation_config, print_model_size, update_model_config
         from verl.utils.torch_dtypes import PrecisionType
 
         assert role in ["actor", "ref"]
@@ -366,7 +365,8 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
         # NOTE(fix me): tie_word_embedding causes meta_tensor init to hang
         init_context = get_init_weight_context_manager(
-            use_meta_tensor=not actor_model_config.tie_word_embeddings, mesh=self.device_mesh
+            use_meta_tensor=fsdp_config.get("use_meta_init", True) and not actor_model_config.tie_word_embeddings,
+            mesh=self.device_mesh,
         )
 
         with init_context(), warnings.catch_warnings():
@@ -903,6 +903,8 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
                         )
                     else:
                         self.actor.teacher_module = self.ref_module_fsdp
+                        if self_distillation_cfg.get("teacher_update_rate", 0.0) == 0.0:
+                            self.actor.teacher_module.eval()
 
         if self._is_actor:
             self.flops_counter = FlopsCounter(self.actor_model_config)

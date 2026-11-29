@@ -49,18 +49,22 @@ class SelfDistillationConfig(BaseConfig):
         distillation_topk (Optional[int]): If set, use top-k logits for distillation.
         distillation_add_tail (bool): Whether to add a tail bucket for top-k distillation.
         max_reprompt_len (int): Maximum length of the reprompted prompt.
-        reprompt_truncation (str): Truncation method for the reprompted prompt (recommended to use "right" or "error").
+        reprompt_truncation (str): Skip overlong reprompts or raise an error.
+        log_teacher_prompts (int): Number of decoded teacher prompts to log at the first training step.
+        grpo_on_success (bool): Route successful rollouts to GRPO and failed rollouts to SDPO.
         dont_reprompt_on_self_success (bool): Whether to not reprompt on self-success.
         remove_thinking_from_demonstration (bool): Whether to remove <think>...</think> tags from successful demonstrations before reprompting.
+        reference_reasoning_only (bool): Use only the reasoning before explicit answer cues in English references.
         is_clip (Optional[float]): Clip value for distillation IS ratio; None disables IS weighting.
         reprompt_template (str): Template for reprompting. Uses {prompt}, {solution}, {feedback} placeholders.
-        solution_template (str): Template for formatting solution section. Uses {successful_previous_attempt} placeholder.
+        solution_template (str): Template for the solution section, with {successful_previous_attempt} and {reference_language}.
         feedback_template (str): Template for formatting feedback section. Uses {feedback_raw} placeholder.
         include_environment_feedback (bool): Whether to include environment feedback in reprompting for wrong attempts.
         environment_feedback_only_without_solution (bool): If True, only use feedback when no solution is available (ignore feedback when solution exists).
         solution_group_key (str): Dataset column identifying parallel translations of the same problem.
         solution_language_key (str): Dataset column containing each prompt's language code or name.
-        preferred_solution_languages (list[str]): Languages preferred for demonstrations, in priority order.
+        solution_reference_language (str): Reference prompt language mode: en, en_only, or any.
+        allow_unverified_english_fallback (bool): Allow English attempts with unverified answers as fallback context.
         reprompt_template_feedback (str): Template for reprompting with feedback but no solution.
         reprompt_template_feedback_solution (str): Template for reprompting with both feedback and solution.
     """
@@ -73,17 +77,21 @@ class SelfDistillationConfig(BaseConfig):
     distillation_topk: Optional[int] = None
     distillation_add_tail: bool = True
     max_reprompt_len: int = 10240
-    reprompt_truncation: str = "right"
+    reprompt_truncation: str = "skip"
+    log_teacher_prompts: int = 0
     dont_reprompt_on_self_success: bool = False
+    grpo_on_success: bool = False
     remove_thinking_from_demonstration: bool = False
+    reference_reasoning_only: bool = False
     is_clip: Optional[float] = None
     reprompt_template: str = (
-        "{prompt}{solution}{feedback}\n\n"
-        "Correctly solve the original question.\n"
+        "Write your reasoning and final answer in {response_language}. "
+        "Use any reference rollout as guidance.\n\n"
+        "{prompt}{solution}{feedback}\n"
     )
     solution_template: str = (
         "\n"
-        "Correct solution:\n\n"
+        "Successful reference rollout. Its requested language was {reference_language}.\n\n"
         "{successful_previous_attempt}\n\n"
     )
     feedback_template: str = (
@@ -95,9 +103,20 @@ class SelfDistillationConfig(BaseConfig):
     environment_feedback_only_without_solution: bool = False
     solution_group_key: Optional[str] = "parallel_id"
     solution_language_key: Optional[str] = "language"
-    preferred_solution_languages: list[str] = field(default_factory=lambda: ["en"])
+    solution_reference_language: str = "any"
+    allow_unverified_english_fallback: bool = False
 
     def __post_init__(self):
+        if self.reference_reasoning_only and (
+            self.remove_thinking_from_demonstration
+            or self.solution_reference_language != "en_only"
+            or self.allow_unverified_english_fallback
+        ):
+            raise ValueError("reference_reasoning_only requires verified English-only references with reasoning enabled.")
+        if self.reprompt_truncation not in ("skip", "error", "left", "right"):
+            raise ValueError(f"Invalid self_distillation.reprompt_truncation: {self.reprompt_truncation!r}")
+        if self.log_teacher_prompts < 0:
+            raise ValueError("self_distillation.log_teacher_prompts must be non-negative")
         if not 0.0 <= self.alpha <= 1.0:
             raise ValueError(f"self_distillation.alpha must be in [0,1], got {self.alpha}")
         valid_teacher_regularization = ["ema", "trust-region"]
