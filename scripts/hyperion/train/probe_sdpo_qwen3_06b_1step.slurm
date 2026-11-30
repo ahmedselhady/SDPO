@@ -14,11 +14,13 @@
 set -euo pipefail
 
 NOTIFY="${NOTIFY:-$HOME/bin/slack_notify.py}"
-TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) on $(hostname)"
+MODEL_PATH="suayptalha/Qwen3-0.6B-Math-Expert"
+model_name="${MODEL_PATH%/}"
+model_name="${model_name##*/}"
+TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) [$model_name] on $(hostname)"
 SDPO_DIR="/scratch/asalem/repos/SDPO"
 ENV_DIR="${SDPO_ENV:-/scratch/asalem/SDPO-venv}"
 DATA_DIR="$SDPO_DIR/datasets/mAceReason-Math-en-es-10"
-MODEL_PATH="suayptalha/Qwen3-0.6B-Math-Expert"
 EXPERIMENT="sdpo-qwen3-06b-math-expert-probe"
 CACHE_DIR="${CACHE_DIR:-/scratch/asalem/.cache/huggingface}"
 CHECKPOINT_DIR="$SDPO_DIR/checkpoints/$EXPERIMENT"

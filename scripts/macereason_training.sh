@@ -14,8 +14,12 @@ macereason_model_tag() {
     fi
 }
 
-set_macereason_triton_cache() {
-    TRITON_CACHE_DIR="$(mktemp -d "/tmp/sdpo-triton-${SLURM_JOB_ID:-local}.XXXXXX")" || return
-    export TRITON_CACHE_DIR
+set_macereason_compile_caches() {
+    local cache_root
+    cache_root="$(mktemp -d "/tmp/sdpo-compile-${SLURM_JOB_ID:-local}.XXXXXX")" || return
+    export TRITON_CACHE_DIR="$cache_root/triton"
+    export TORCHINDUCTOR_CACHE_DIR="$cache_root/torchinductor"
+    mkdir -p -- "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR" || return
     export APPTAINERENV_TRITON_CACHE_DIR="$TRITON_CACHE_DIR"
+    export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR="$TORCHINDUCTOR_CACHE_DIR"
 }

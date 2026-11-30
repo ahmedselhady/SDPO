@@ -53,7 +53,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONBUFFERED=1
-set_macereason_triton_cache || exit 1
+set_macereason_compile_caches || exit 1
 
 if [[ ! -f "$DATA_DIR/train.parquet" || ! -f "$DATA_DIR/test.parquet" ]]; then
     echo "Missing prepared data under $DATA_DIR" >&2

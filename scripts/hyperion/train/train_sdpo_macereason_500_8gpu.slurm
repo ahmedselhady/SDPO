@@ -12,7 +12,10 @@
 set -euo pipefail
 
 NOTIFY="${NOTIFY:-$HOME/bin/slack_notify.py}"
-TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) on $(hostname)"
+MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
+model_name="${MODEL_PATH%/}"
+model_name="${model_name##*/}"
+TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) [$model_name] on $(hostname)"
 # Fires on scancel or time limit (Slurm sends SIGTERM first)
 trap '"$NOTIFY" "⚠️ $TAG was terminated (cancelled or hit time limit)" || true; exit 143' TERM
 
@@ -104,7 +107,6 @@ DATA_DIR="${DATA_DIR:-$SDPO_DIR/datasets/mAceReason-Math-$DATASET_TAG}"
 SOURCE_DATASET="${SOURCE_DATASET:-ahmedselhady/mAceReason-Math}"
 CONTAINER_IMAGE="${SDPO_CONTAINER_IMAGE:-/scratch/asalem/SDPO-qwen35-vllm-0.19.1.sif}"
 CONTAINER_ENV="${SDPO_CONTAINER_ENV:-/scratch/asalem/SDPO-qwen35-container-venv}"
-MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
 TEACHER_PROMPT_TOKENS=10752
 SDPO_ALPHA="${SDPO_ALPHA:-1}"
 if [[ ! "$SDPO_ALPHA" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]]; then
@@ -176,7 +178,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONUNBUFFERED=1
-set_macereason_triton_cache || exit 1
+set_macereason_compile_caches || exit 1
 # Ray needs 24 CPUs for the eight GPU workers, plus CPUs for the trainer.
 RAY_NUM_CPUS="${SLURM_CPUS_PER_TASK:-32}"
 RAY_OBJECT_STORE_MEMORY=$((40 * 1024 * 1024 * 1024))
@@ -274,7 +276,7 @@ PY
         [[ "$node" != "$SLURMD_NODENAME" ]] || continue
         "${ray_step[@]}" --nodelist="$node" bash -c '
             umask 077
-            mkdir -p -- "$TRITON_CACHE_DIR" || exit 1
+            mkdir -p -- "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR" || exit 1
             exec "$@"
         ' bash "${ray_start[@]}" --address="$ray_address" &
         ray_steps+=("$!")

@@ -12,7 +12,10 @@
 set -euo pipefail
 
 NOTIFY="${NOTIFY:-$HOME/bin/slack_notify.py}"
-TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) on $(hostname)"
+MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
+model_name="${MODEL_PATH%/}"
+model_name="${model_name##*/}"
+TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) [$model_name] on $(hostname)"
 printf 'Starting %s\n' "$TAG"
 # Fires on scancel or time limit (Slurm sends SIGTERM first)
 trap '"$NOTIFY" "⚠️ $TAG was terminated (cancelled or hit time limit)" || true; exit 143' TERM
@@ -38,7 +41,6 @@ ROOT_DIR="/scratch/asalem/repos"
 SDPO_DIR="${SDPO_DIR:-$ROOT_DIR/SDPO}"
 SOURCE_DATASET="${SOURCE_DATASET:-ahmedselhady/mAceReason-Math}"
 ENV_DIR="${SDPO_ENV:-/scratch/asalem/SDPO-venv}"
-MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
 TEACHER_PROMPT_TOKENS=10752
 # Use vanilla policy loss with GRPO advantages for the paired baseline.
 POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
@@ -90,7 +92,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONUNBUFFERED=1
-set_macereason_triton_cache || exit 1
+set_macereason_compile_caches || exit 1
 RAY_NUM_CPUS="${SLURM_CPUS_PER_TASK:-8}"
 RAY_OBJECT_STORE_MEMORY=$((20 * 1024 * 1024 * 1024))
 # Run loading in the trainer process by default to avoid worker teardown errors.

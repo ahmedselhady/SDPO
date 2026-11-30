@@ -37,6 +37,9 @@ if [[ -f .env ]]; then
     source .env
     set +a
 fi
+model_name="${MODEL_PATH%/}"
+model_name="${model_name##*/}"
+TAG="[$model_name]"
 export HF_HOME="${HF_HOME:-/scratch/asalem/.cache/huggingface}"
 export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-$HF_HOME/datasets}"
 export PYTHONUNBUFFERED=1
@@ -45,7 +48,7 @@ unset ROCR_VISIBLE_DEVICES
 module load CUDA/12.8.0
 PYTHON="$SDPO_ENV/bin/python"
 if ! "$PYTHON" --version; then
-    "$NOTIFY" "ERROR: set SDPO_ENV to a training environment whose Python runs on this compute node." || true
+    "$NOTIFY" "$TAG ERROR: set SDPO_ENV to a training environment whose Python runs on this compute node." || true
     exit 1
 fi
 source "$SDPO_ENV/bin/activate"
@@ -53,7 +56,7 @@ source "$SDPO_ENV/bin/activate"
 DATA_DIR="$(mktemp -d "${SLURM_TMPDIR:-/tmp}/macereason-sft.XXXXXXXX")"
 trap 'rm -r -- "$DATA_DIR"' EXIT
 
-"$NOTIFY" "Preparing $TRAIN_PERCENTAGE% of $SOURCE_DATASET train (languages $LANGUAGES, seed $SEED)" || true
+"$NOTIFY" "$TAG Preparing $TRAIN_PERCENTAGE% of $SOURCE_DATASET train (languages $LANGUAGES, seed $SEED)" || true
 "$PYTHON" data/prepare_macereason_math.py \
     --dataset "$SOURCE_DATASET" \
     --output-dir "$DATA_DIR" \
@@ -81,7 +84,7 @@ for split, minimum in (("train", batch_size), ("test", num_gpus)):
         sys.exit(f"{split} has {rows} rows but needs at least {minimum} for one batch.")
 PY
 
-"$NOTIFY" "Starting full-parameter SFT on $MODEL_PATH with learning rate $LEARNING_RATE" || true
+"$NOTIFY" "$TAG Starting full-parameter SFT on $MODEL_PATH with learning rate $LEARNING_RATE" || true
 "$PYTHON" -m torch.distributed.run --standalone --nnodes=1 --nproc-per-node="$NUM_GPUS" \
     -m verl.trainer.fsdp_sft_trainer \
     "data.train_files=$DATA_DIR/train.parquet" \
@@ -106,4 +109,4 @@ PY
     "trainer.logger=[console]" \
     "trainer.checkpoint.save_contents=[model,optimizer,extra,hf_model]"
 
-"$NOTIFY" "Saved SFT checkpoint under $CHECKPOINT_DIR" || true
+"$NOTIFY" "$TAG Saved SFT checkpoint under $CHECKPOINT_DIR" || true
