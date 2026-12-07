@@ -15,16 +15,21 @@ def compute_score(solution_str, ground_truth, extra_info=None):
     final_box = last_boxed_only_string(final_answer)
     pred = remove_boxed(final_box).strip() if final_box else ""
     ground_truth = str(ground_truth).strip()
-    correct = bool(pred and pred == ground_truth)
-    if pred and not correct:
+    exact_match = bool(pred and pred == ground_truth)
+    math_verify_match = False
+    if not exact_match:
         from math_verify import LatexExtractionConfig, parse, verify
 
         latex = [LatexExtractionConfig(boxed_match_priority=0)]
         gold_box = last_boxed_only_string(ground_truth)
         gold_answer = remove_boxed(gold_box) if gold_box else ground_truth.strip("$").strip()
         gold = parse(r"\boxed{" + gold_answer + "}", extraction_config=latex, fallback_mode="no_fallback")
-        prediction = parse(final_box, extraction_config=latex, fallback_mode="no_fallback")
-        correct = bool(gold and prediction and verify(gold, prediction))
+        if pred:
+            prediction = parse(final_box, extraction_config=latex, fallback_mode="no_fallback")
+        else:
+            prediction = parse(final_answer, fallback_mode="no_fallback")
+        math_verify_match = bool(gold and prediction and verify(gold, prediction))
+    correct = max(exact_match, math_verify_match)
 
     truncated = bool((extra_info or {}).get("truncated", False))
     repeated_final_box = bool(final_box and solution_str.count(final_box) >= 3)
