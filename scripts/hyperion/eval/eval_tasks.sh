@@ -17,7 +17,7 @@ MACEREASON_TASKS=(
 
 MGPQA_TASKS=(
     "mgpqa_main_native_cot_zeroshot_multi"
-    "mgpqa_main_english_cot_zeroshot_multi"
+    # "mgpqa_main_english_cot_zeroshot_multi"
 )
 
 MMLU_PROX_TASKS=(
@@ -43,7 +43,7 @@ POLYMATH_TASKS=(
 
 EVAL_TASKS=(
     # "${MACEREASON_TASKS[@]}"
-    "${MGPQA_TASKS[@]}"
+    # "${MGPQA_TASKS[@]}"
     "${POLYMATH_TASKS[@]}"
 )
     # "${MMLU_PROX_TASKS[@]}"

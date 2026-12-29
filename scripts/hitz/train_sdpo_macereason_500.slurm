@@ -12,7 +12,10 @@
 set -euo pipefail
 
 NOTIFY=~/bin/slack_notify.py
-TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) on $(hostname)"
+MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
+model_name="${MODEL_PATH%/}"
+model_name="${model_name##*/}"
+TAG="$SLURM_JOB_NAME (#$SLURM_JOB_ID) [$model_name] on $(hostname)"
 # Fires on scancel or time limit (Slurm sends SIGTERM first)
 trap '$NOTIFY "⚠️ $TAG was terminated (cancelled or hit time limit)"; kill $pid 2>/dev/null; exit 143' TERM
 
@@ -31,7 +34,6 @@ SDPO_DIR="${SDPO_DIR:-$ROOT_DIR/SDPO}"
 DATA_DIR="${DATA_DIR:-$SDPO_DIR/datasets/mAceReason-Math-500x14}"
 SOURCE_DATASET="${SOURCE_DATASET:-ahmedselhady/mAceReason-Math}"
 ENV_DIR="${SDPO_ENV:-$HOME/environments/sdpo}"
-MODEL_PATH="${MODEL_PATH:-nvidia/Nemotron-Research-Reasoning-Qwen-1.5B}"
 # Vanilla policy loss uses the same math reward and GRPO advantages.
 POLICY_LOSS_MODE="${POLICY_LOSS_MODE:-sdpo}"
 case "$POLICY_LOSS_MODE" in
@@ -69,7 +71,7 @@ export HF_HOME="$CACHE_DIR"
 export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export VLLM_USE_V1=1
 export PYTHONBUFFERED=1
-set_macereason_triton_cache || exit 1
+set_macereason_compile_caches || exit 1
 
 
 

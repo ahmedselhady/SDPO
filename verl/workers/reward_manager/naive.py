@@ -27,7 +27,9 @@ from verl.workers.reward_manager.abstract import AbstractRewardManager
 class NaiveRewardManager(AbstractRewardManager):
     """The reward manager."""
 
-    def __init__(self, tokenizer, num_examine, compute_score=None, reward_fn_key="data_source") -> None:
+    def __init__(
+        self, tokenizer, num_examine, compute_score=None, reward_fn_key="data_source", eos_token_ids=None
+    ) -> None:
         """
         Initialize the NaiveRewardManager instance.
 
@@ -39,6 +41,9 @@ class NaiveRewardManager(AbstractRewardManager):
                 "data_source".
         """
         self.tokenizer = tokenizer  # Store the tokenizer for decoding token IDs
+        # Chat models can stop on an end-of-turn token distinct from tokenizer EOS.
+        ids = [eos_token_ids] if isinstance(eos_token_ids, int) else (eos_token_ids or [])
+        self.eos_token_ids = set(ids) | {tokenizer.eos_token_id}
         self.num_examine = num_examine  # the number of batches of decoded responses to print to the console
         self.compute_score = compute_score or default_compute_score
         self.reward_fn_key = reward_fn_key  # Store the key for accessing the data source
@@ -76,12 +81,14 @@ class NaiveRewardManager(AbstractRewardManager):
 
             ground_truth = data_item.non_tensor_batch["reward_model"]["ground_truth"]
             data_source = data_item.non_tensor_batch[self.reward_fn_key]
-            extra_info = data_item.non_tensor_batch.get("extra_info", {})
+            extra_info = dict(data_item.non_tensor_batch.get("extra_info") or {})
             num_turns = data_item.non_tensor_batch.get("__num_turns__", None)
             rollout_reward_scores = data_item.non_tensor_batch.get("reward_scores", {})
             extra_info["num_turns"] = num_turns
             extra_info["rollout_reward_scores"] = rollout_reward_scores
-            extra_info["truncated"] = not (valid_response_ids == self.tokenizer.eos_token_id).any().item()
+            extra_info["truncated"] = (
+                not valid_response_ids.numel() or valid_response_ids[-1].item() not in self.eos_token_ids
+            )
 
             score = self.compute_score(
                 data_source=data_source,

@@ -51,16 +51,17 @@ class SelfDistillationConfig(BaseConfig):
         max_reprompt_len (int): Maximum length of the reprompted prompt.
         reprompt_truncation (str): Skip overlong reprompts or raise an error.
         log_teacher_prompts (int): Number of decoded teacher prompts to log at the first training step.
+        peer_sync_interval (int): Steps per hard teacher update. Zero disables peer distillation.
         grpo_on_success (bool): Route successful rollouts to GRPO and failed rollouts to SDPO.
         dont_reprompt_on_self_success (bool): Whether to not reprompt on self-success.
-        remove_thinking_from_demonstration (bool): Whether to remove <think>...</think> tags from successful demonstrations before reprompting.
+        remove_thinking_from_demonstration (bool): Strip thinking traces from successful examples.
         reference_reasoning_only (bool): Use only the reasoning before explicit answer cues in English references.
         is_clip (Optional[float]): Clip value for distillation IS ratio; None disables IS weighting.
         reprompt_template (str): Template for reprompting. Uses {prompt}, {solution}, {feedback} placeholders.
-        solution_template (str): Template for the solution section, with {successful_previous_attempt} and {reference_language}.
+        solution_template (str): Template with {successful_previous_attempt} and {reference_language}.
         feedback_template (str): Template for formatting feedback section. Uses {feedback_raw} placeholder.
         include_environment_feedback (bool): Whether to include environment feedback in reprompting for wrong attempts.
-        environment_feedback_only_without_solution (bool): If True, only use feedback when no solution is available (ignore feedback when solution exists).
+        environment_feedback_only_without_solution (bool): Only use feedback if there is no solution.
         solution_group_key (str): Dataset column identifying parallel translations of the same problem.
         solution_language_key (str): Dataset column containing each prompt's language code or name.
         solution_reference_language (str): Reference prompt language mode: en, en_only, or any.
@@ -81,6 +82,7 @@ class SelfDistillationConfig(BaseConfig):
     log_teacher_prompts: int = 0
     dont_reprompt_on_self_success: bool = False
     grpo_on_success: bool = False
+    peer_sync_interval: int = 0
     remove_thinking_from_demonstration: bool = False
     reference_reasoning_only: bool = False
     is_clip: Optional[float] = None
@@ -94,11 +96,7 @@ class SelfDistillationConfig(BaseConfig):
         "Successful reference rollout. Its requested language was {reference_language}.\n\n"
         "{successful_previous_attempt}\n\n"
     )
-    feedback_template: str = (
-        "\n"
-        "The following is feedback from your unsuccessful earlier attempt:\n\n"
-        "{feedback_raw}\n\n"
-    )
+    feedback_template: str = "\nThe following is feedback from your unsuccessful earlier attempt:\n\n{feedback_raw}\n\n"
     include_environment_feedback: bool = False
     environment_feedback_only_without_solution: bool = False
     solution_group_key: Optional[str] = "parallel_id"
@@ -112,7 +110,9 @@ class SelfDistillationConfig(BaseConfig):
             or self.solution_reference_language != "en_only"
             or self.allow_unverified_english_fallback
         ):
-            raise ValueError("reference_reasoning_only requires verified English-only references with reasoning enabled.")
+            raise ValueError(
+                "reference_reasoning_only requires verified English-only references with reasoning enabled."
+            )
         if self.reprompt_truncation not in ("skip", "error", "left", "right"):
             raise ValueError(f"Invalid self_distillation.reprompt_truncation: {self.reprompt_truncation!r}")
         if self.log_teacher_prompts < 0:
@@ -125,10 +125,14 @@ class SelfDistillationConfig(BaseConfig):
                 "self_distillation.teacher_regularization must be one of "
                 f"{valid_teacher_regularization}, got {self.teacher_regularization}"
             )
+        if self.peer_sync_interval < 0:
+            raise ValueError("peer_sync_interval must be nonnegative")
+        if self.peer_sync_interval and (
+            self.grpo_on_success or not self.full_logit_distillation or self.teacher_regularization != "ema"
+        ):
+            raise ValueError("Peer distillation requires full logits, EMA mode, and grpo_on_success=False")
         if not 0.0 <= self.teacher_update_rate <= 1.0:
-            raise ValueError(
-                f"self_distillation.teacher_update_rate must be in [0,1], got {self.teacher_update_rate}"
-            )
+            raise ValueError(f"self_distillation.teacher_update_rate must be in [0,1], got {self.teacher_update_rate}")
         if self.distillation_topk is not None and self.distillation_topk <= 0:
             raise ValueError(
                 f"self_distillation.distillation_topk must be a positive integer, got {self.distillation_topk}"

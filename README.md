@@ -18,6 +18,11 @@
   </p>
 </div>
 
+## Hyperion training
+
+[Run multilingual XSDPO](scripts/hyperion/README.md) with Gemma E4B, Gemma 12B or OLMo 3 7B Instruct.
+Preview a job from the repository root with `scripts/hyperion/train/xsdpo.sh --dry-run E4B`.
+
 ## 📖 Introduction
 
 Large language models are increasingly post-trained with reinforcement learning in verifiable domains such as code and math. Yet, current methods for reinforcement learning with verifiable rewards (RLVR) learn only from a scalar outcome reward per attempt, creating a severe credit-assignment bottleneck. Many verifiable environments actually provide rich textual feedback, such as runtime errors or judge evaluations, that explain *why* an attempt failed. We formalize this setting as *Reinforcement Learning with Rich Feedback* (RLRF):

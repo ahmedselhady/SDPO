@@ -132,19 +132,31 @@ class TaskRunner:
         if self_distillation_needs_ref and self_distillation_cfg.get("grpo_on_success", False):
             if config.algorithm.adv_estimator != "grpo":
                 raise ValueError("SDPO grpo_on_success requires algorithm.adv_estimator=grpo.")
+        if self_distillation_needs_ref and self_distillation_cfg.get("peer_sync_interval", 0):
+            interval = self_distillation_cfg.peer_sync_interval
+            if config.trainer.save_freq > 0 and config.trainer.save_freq % interval:
+                raise ValueError("Peer checkpoints must coincide with teacher updates")
         if self_distillation_needs_ref and need_reference_policy(config):
             model = config.actor_rollout_ref.model
             lora_rank = max(model.get("lora", {}).get("rank", 0), model.get("lora_rank", 0))
-            if config.actor_rollout_ref.actor.strategy not in {"fsdp", "fsdp2"} or (
-                lora_rank > 0 or model.get("lora_adapter_path") is not None
+            # For fresh FSDP LoRA, compute_ref_log_prob disables the adapter.
+            # The SDPO teacher is a separate, frozen copy of the initial policy.
+            strategy = config.actor_rollout_ref.actor.strategy
+            if (
+                strategy not in {"fsdp", "fsdp2"}
+                or model.get("lora_adapter_path") is not None
+                or (
+                    lora_rank > 0
+                    and (
+                        strategy != "fsdp"
+                        or not model.get("lora_rank", 0)
+                        or self_distillation_cfg.get("teacher_update_rate", 0.0) != 0
+                    )
+                )
             ):
-                raise ValueError("SDPO with KL requires full-parameter FSDP training and a separate reference policy.")
-            # ActorRolloutRef owns the SDPO teacher. add_ref_policy_worker registers
-            # a separate RefPolicy role whose weights remain frozen for KL.
+                raise ValueError("SDPO with KL requires FSDP and a frozen reference policy.")
         if self_distillation_needs_ref and use_legacy_worker_impl == "disable":
-            raise ValueError(
-                "SDPO requires the legacy worker implementation to colocate the teacher."
-            )
+            raise ValueError("SDPO requires the legacy worker implementation to colocate the teacher.")
 
         # use new model engine implementation
         if use_legacy_worker_impl == "disable":
@@ -335,12 +347,15 @@ class TaskRunner:
         processor = hf_processor(local_path, trust_remote_code=trust_remote_code, use_fast=True)
 
         # Load the reward manager for training and validation.
-        reward_fn = load_reward_manager(
-            config, tokenizer, num_examine=0, **config.reward_model.get("reward_kwargs", {})
-        )
-        val_reward_fn = load_reward_manager(
-            config, tokenizer, num_examine=1, **config.reward_model.get("reward_kwargs", {})
-        )
+        reward_kwargs = dict(config.reward_model.get("reward_kwargs", {}))
+        if config.reward_manager.name == "naive" and config.reward_manager.source == "register":
+            from verl.utils.model import get_generation_config
+
+            generation = get_generation_config(local_path, trust_remote_code=trust_remote_code)
+            if generation is not None:
+                reward_kwargs.setdefault("eos_token_ids", generation.eos_token_id)
+        reward_fn = load_reward_manager(config, tokenizer, num_examine=0, **reward_kwargs)
+        val_reward_fn = load_reward_manager(config, tokenizer, num_examine=1, **reward_kwargs)
 
         resource_pool_manager = self.init_resource_pool_mgr(config)
 

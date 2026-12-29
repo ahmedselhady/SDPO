@@ -354,7 +354,7 @@ class vLLMHttpServer:
             )
 
         # update lora-related args
-        if self.model_config.lora_rank > 0:
+        if self.model_config.use_vllm_lora:
             args.update(
                 {
                     "enable_lora": True,
@@ -506,7 +506,7 @@ class vLLMHttpServer:
 
         # Add lora request
         lora_request = None
-        if self.model_config.lora_rank > 0:
+        if self.model_config.use_vllm_lora:
             # Make sure we also check that the lora is already loaded in the engine
             lora_loaded = VLLM_LORA_INT_ID in await self.engine.list_loras()
             if lora_loaded:

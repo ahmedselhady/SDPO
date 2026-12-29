@@ -298,7 +298,12 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             AutoModelForImageTextToText,
         )
 
-        from verl.utils.model import AutoModelForVision2Seq, get_generation_config, print_model_size, update_model_config
+        from verl.utils.model import (
+            AutoModelForVision2Seq,
+            get_generation_config,
+            print_model_size,
+            update_model_config,
+        )
         from verl.utils.torch_dtypes import PrecisionType
 
         assert role in ["actor", "ref"]
@@ -520,6 +525,19 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         cpu_offload = None if role == "actor" else CPUOffload(offload_params=True)
         fsdp_strategy = self.config.actor.strategy
         if fsdp_strategy == "fsdp":
+            rotary_buffers = []
+            if getattr(actor_model_config, "model_type", None) in {"gemma4", "gemma4_unified", "gemma4_text"}:
+                from verl.utils.gemma4_rollout import order_rotary_buffers
+
+                order_rotary_buffers(actor_module)
+                rotary_buffers = [
+                    (module, key, value.detach().cpu().clone())
+                    for module in actor_module.modules()
+                    for key, value in module.named_buffers(recurse=False)
+                    if key.endswith("inv_freq")
+                ]
+                if not rotary_buffers:
+                    raise RuntimeError("Missing Gemma rotary buffers")
             actor_module_fsdp = FSDP(
                 actor_module,
                 cpu_offload=cpu_offload,
@@ -533,6 +551,10 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
                 use_orig_params=self.use_orig_params,
                 forward_prefetch=fsdp_config.get("forward_prefetch", False),
             )
+            for module, key, expected in rotary_buffers:
+                actual = getattr(module, key).detach().cpu()
+                if not torch.equal(actual, expected.to(actual.dtype)):
+                    raise RuntimeError(f"Corrupted RoPE buffer {role} {self.rank} {key}")
         elif fsdp_strategy == "fsdp2":
             assert CPUOffloadPolicy is not None, "PyTorch version >= 2.4 is required for using fully_shard API (FSDP2)"
             mp_policy = MixedPrecisionPolicy(
@@ -686,7 +708,13 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
         peft_config = None
         peft_model = getattr(self.actor_module_fsdp, "_fsdp_wrapped_module", self.actor_module_fsdp)
-        if hasattr(peft_model, "peft_config"):  # LoRA
+        use_checkpoint_layout = self.config.rollout.name == "vllm" and (
+            self.actor_model_config.model_type == "gemma4_unified" or self.model_config.merge_lora_for_rollout
+        )
+        if use_checkpoint_layout:
+            # Merge only the inference copy, including the first sync after a resume.
+            params = self.actor_module_fsdp.state_dict()
+        elif hasattr(peft_model, "peft_config"):  # LoRA
             peft_config = peft_model.peft_config.get("default", None)
             params = collect_lora_params(
                 module=self.actor_module_fsdp,
@@ -724,7 +752,17 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
 
         set_expandable_segments(False)
 
-        if peft_config is not None and self.base_sync_done:
+        if use_checkpoint_layout:
+            from verl.utils.gemma4_rollout import rollout_weights
+
+            def gather(param):
+                if isinstance(param, DTensor):
+                    return param.to(get_device_id(), non_blocking=True).full_tensor()
+                return param
+
+            adapter = peft_model.peft_config["default"] if self._is_lora else None
+            per_tensor_param = rollout_weights(params, gather, adapter)
+        elif peft_config is not None and self.base_sync_done:
             per_tensor_param = params.items() if isinstance(params, dict) else params  # Fixed: handle dict case
         else:
             device = get_device_id()  # used when fsdp2 set cpu_offload_policy
@@ -867,20 +905,23 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
             ref_use_tiled_mlp = ref_tiled_mlp_config.get("enabled", False)
             ref_tiled_mlp_shards = ref_tiled_mlp_config.get("num_shards", 4)
 
-            self.ref_module_fsdp = self._build_model_optimizer(
-                model_path=local_path,
-                fsdp_config=omega_conf_to_dataclass(self.config.ref.fsdp_config),
-                optim_config=None,
-                override_model_config=override_model_config,
-                use_remove_padding=use_remove_padding,
-                use_fused_kernels=use_fused_kernels,
-                trust_remote_code=self.config.model.get("trust_remote_code", False),
-                use_liger=self.config.model.get("use_liger", False),
-                role="ref",
-                use_prefix_grouper=use_prefix_grouper,
-                use_tiled_mlp=ref_use_tiled_mlp,
-                tiled_mlp_shards=ref_tiled_mlp_shards,
-            )[0]
+            def build_reference():
+                return self._build_model_optimizer(
+                    model_path=local_path,
+                    fsdp_config=omega_conf_to_dataclass(self.config.ref.fsdp_config),
+                    optim_config=None,
+                    override_model_config=override_model_config,
+                    use_remove_padding=use_remove_padding,
+                    use_fused_kernels=use_fused_kernels,
+                    trust_remote_code=self.config.model.get("trust_remote_code", False),
+                    use_liger=self.config.model.get("use_liger", False),
+                    role="ref",
+                    use_prefix_grouper=use_prefix_grouper,
+                    use_tiled_mlp=ref_use_tiled_mlp,
+                    tiled_mlp_shards=ref_tiled_mlp_shards,
+                )[0]
+
+            self.ref_module_fsdp = build_reference()
             OmegaConf.set_struct(self.config.ref, True)
             with open_dict(self.config.ref):
                 self.config.ref.use_remove_padding = use_remove_padding
@@ -895,7 +936,11 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
                 loss_mode = self.config.actor.policy_loss.get("loss_mode", "vanilla")
                 if self_distillation_cfg is not None and loss_mode == "sdpo":
                     teacher_regularization = self_distillation_cfg.get("teacher_regularization", "ema")
-                    if teacher_regularization == "trust-region":
+                    if self_distillation_cfg.get("peer_sync_interval", 0):
+                        # Updating the teacher must leave the base KL policy frozen.
+                        self.actor.teacher_module = build_reference()
+                        self.actor.teacher_module.eval()
+                    elif teacher_regularization == "trust-region":
                         self.actor.teacher_module = TrustRegionTeacher(
                             ref_module=self.ref_module_fsdp,
                             student_module=self.actor_module_fsdp,
@@ -1181,6 +1226,13 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         self.checkpoint_manager.load_checkpoint(
             local_path=local_path, hdfs_path=hdfs_path, del_local_after_load=del_local_after_load
         )
+
+        # Peer checkpoints are saved on teacher sync boundaries.
+        distillation = self.config.actor.get("self_distillation") or {}
+        if distillation.get("peer_sync_interval", 0):
+            from verl.trainer.ppo.peer_distillation import sync_teacher
+
+            sync_teacher(self.actor.teacher_module, self.actor_module_fsdp)
 
         if self._is_offload_param:
             offload_fsdp_model_to_cpu(self.actor_module_fsdp)
