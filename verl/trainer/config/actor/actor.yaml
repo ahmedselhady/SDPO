@@ -102,7 +102,10 @@ self_distillation:
   teacher_regularization: ema
 
   # EMA update rate for teacher weights, or trust-region mixing coefficient
-  teacher_update_rate: 0.05 
+  teacher_update_rate: 0.05
+
+  # Positive values enable peer distillation and periodic hard teacher copies.
+  peer_sync_interval: 0
 
   # Maximum length of the reprompted prompt
   max_reprompt_len: 10240

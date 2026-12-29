@@ -23,3 +23,8 @@ set_macereason_compile_caches() {
     export APPTAINERENV_TRITON_CACHE_DIR="$TRITON_CACHE_DIR"
     export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR="$TORCHINDUCTOR_CACHE_DIR"
 }
+
+# Slurm can start queued scripts that still use the old helper name.
+set_macereason_triton_cache() {
+    set_macereason_compile_caches
+}

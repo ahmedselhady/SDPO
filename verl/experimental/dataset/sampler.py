@@ -11,8 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import random
 import logging
+import random
 from abc import abstractmethod
 from collections.abc import Sized
 
@@ -67,9 +67,7 @@ class ParallelGroupBatchSampler(Sampler[list[int]]):
             )
         columns = dataframe.column_names if hasattr(dataframe, "column_names") else dataframe.columns
         if self.group_key not in columns:
-            raise ValueError(
-                f"parallel_group_batching.group_key={self.group_key!r} is not a dataset column"
-            )
+            raise ValueError(f"parallel_group_batching.group_key={self.group_key!r} is not a dataset column")
         group_values = dataframe[self.group_key]
         groups = {}
         for index, group_id in enumerate(group_values):
@@ -77,6 +75,13 @@ class ParallelGroupBatchSampler(Sampler[list[int]]):
                 group_id = ("__single_row__", index)
             groups.setdefault(group_id, []).append(index)
         self.groups = list(groups.values())
+        self.languages = None
+        if data_config.parallel_group_batching.get("keep_english_on_trim", False):
+            self.languages = list(map(str, dataframe["language"]))
+            if len({len(group) for group in self.groups}) != 1 or any(
+                sum(self.languages[i] == "en" for i in group) != 1 for group in self.groups
+            ):
+                raise ValueError("Trimmed batches need equal-sized groups with one English prompt each")
 
         oversized = [len(group) for group in self.groups if len(group) > self.batch_size]
         if oversized:
@@ -102,6 +107,10 @@ class ParallelGroupBatchSampler(Sampler[list[int]]):
     def _make_batches(self, epoch: int) -> list[list[int]]:
         rng = random.Random(None if self.seed is None else int(self.seed) + epoch)
         groups = [group[:] for group in self.groups]
+        # Stable size sort preserves randomized order among equal-sized groups.
+        rng.shuffle(groups)
+        if self.languages is not None:
+            return self._trimmed_batches(groups, rng)
         groups.sort(key=len, reverse=True)
 
         batches: list[list[int]] = []
@@ -116,11 +125,27 @@ class ParallelGroupBatchSampler(Sampler[list[int]]):
                 batches.append(group[:])
                 batch_sizes.append(len(group))
 
-        full_batches = [batch for batch, size in zip(batches, batch_sizes) if size == self.batch_size]
+        full_batches = [batch for batch, size in zip(batches, batch_sizes, strict=False) if size == self.batch_size]
         rng.shuffle(full_batches)
         for batch in full_batches:
             rng.shuffle(batch)
         return full_batches
+
+    def _trimmed_batches(self, groups, rng):
+        """Fill each batch from disjoint groups, keeping the last English reference."""
+        width = len(groups[0])
+        count = (self.batch_size + width - 1) // width
+        batches = []
+        for start in range(0, len(groups) - count + 1, count):
+            block = groups[start : start + count]
+            rows = [i for group in block[:-1] for i in group]
+            last = block[-1]
+            english = next(i for i in last if self.languages[i] == "en")
+            rows.append(english)
+            rows.extend(rng.sample([i for i in last if i != english], self.batch_size - len(rows)))
+            rng.shuffle(rows)
+            batches.append(rows)
+        return batches
 
     def __iter__(self):
         batches = self._make_batches(self.epoch)

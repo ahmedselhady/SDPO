@@ -2,14 +2,13 @@
 """Convert mAceReason-Math into SDPO/verl parquet files."""
 
 import argparse
-from collections import defaultdict
 import json
 import math
-from pathlib import Path
 import random
+from collections import defaultdict
+from pathlib import Path
 
 from datasets import Dataset, get_dataset_config_names, load_dataset
-
 
 LANGUAGES = ["bn", "de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "sw", "te", "th", "zh"]
 LANGUAGE_NAMES = {
@@ -77,8 +76,15 @@ def extract_problem(value):
 
 
 def convert_split(
-    dataset_name, split, languages, id_column, problem_column, solution_column,
-    max_groups=None, seed=42, percentage=None,
+    dataset_name,
+    split,
+    languages,
+    id_column,
+    problem_column,
+    solution_column,
+    max_groups=None,
+    seed=42,
+    percentage=None,
 ):
     config_names = set(get_dataset_config_names(dataset_name))
     combined_cache = {}
@@ -154,7 +160,9 @@ def convert_split(
         group_languages[row["parallel_id"]].add(row["language"])
 
     expected_languages = set(languages)
-    incomplete = [(group_id, sorted(found)) for group_id, found in group_languages.items() if found != expected_languages]
+    incomplete = [
+        (group_id, sorted(found)) for group_id, found in group_languages.items() if found != expected_languages
+    ]
     if incomplete:
         examples = incomplete[:5]
         raise ValueError(
@@ -179,11 +187,10 @@ def convert_split(
         group_languages = {group_id: group_languages[group_id] for group_id in selected_group_ids}
 
     rows.sort(key=lambda row: (row["parallel_id"], languages.index(row["language"])))
-    output_language_counts = {
-        language: sum(row["language"] == language for row in rows)
-        for language in languages
-    }
-    print(f"{split}: {len(rows):,} rows, {len(group_languages):,} parallel groups; per-language={output_language_counts}")
+    output_language_counts = {language: sum(row["language"] == language for row in rows) for language in languages}
+    print(
+        f"{split}: {len(rows):,} rows, {len(group_languages):,} parallel groups; per-language={output_language_counts}"
+    )
     return Dataset.from_list(rows)
 
 
@@ -192,6 +199,7 @@ def main():
     parser.add_argument("--dataset", default="ahmedselhady/mAceReason-Math")
     parser.add_argument("--output-dir", default="datasets/mAceReason-Math")
     parser.add_argument("--languages", default=",".join(LANGUAGES), help="Comma-separated language codes")
+    parser.add_argument("--test-all-languages", action="store_true", help="Use all 14 languages for test only")
     parser.add_argument("--train-split", default="train")
     parser.add_argument("--test-split", default="test")
     parser.add_argument("--id-column", default=None, help="Stable source ID column (auto-detected by default)")
@@ -205,7 +213,8 @@ def main():
         help="Randomly select this many parallel problem IDs from train; each selected ID retains all languages",
     )
     subset.add_argument(
-        "--train-percentage", type=float,
+        "--train-percentage",
+        type=float,
         help="Percentage of usable train problem IDs to sample, rounded up; retain every requested language",
     )
     parser.add_argument("--seed", type=int, default=42, help="Seed for train-group subsampling")
@@ -227,7 +236,7 @@ def main():
         dataset = convert_split(
             args.dataset,
             source_split,
-            languages,
+            LANGUAGES if args.test_all_languages and output_name == "test.parquet" else languages,
             args.id_column,
             args.problem_column,
             args.solution_column,

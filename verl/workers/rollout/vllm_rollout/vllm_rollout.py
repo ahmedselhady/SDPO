@@ -126,7 +126,7 @@ class vLLMAsyncRollout(BaseRollout):
         self.address = self._init_zeromq()
         self.lora_config = (
             {"max_loras": 1, "max_lora_rank": get_vllm_max_lora_rank(self.model_config.lora_rank)}
-            if self.model_config.lora_rank > 0
+            if self.model_config.use_vllm_lora
             else {}
         )
 
