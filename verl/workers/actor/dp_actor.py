@@ -146,6 +146,7 @@ class DataParallelPPOActor(BasePPOActor):
             for teacher_param, student_param in zip(
                 self.teacher_module.parameters(),
                 self.actor_module.parameters(),
+                strict=False,
             ):
                 student_data = student_param.data.to(device=teacher_param.device)
                 teacher_param.data.mul_(1.0 - update_rate).add_(student_data, alpha=update_rate)
@@ -522,7 +523,20 @@ class DataParallelPPOActor(BasePPOActor):
 
                     logits.div_(temperature)
                     logits = logits[:, -response_length - 1 : -1, :]  # (bsz, response_length, vocab_size)
-                    log_probs = logprobs_from_logits(logits, micro_batch["responses"])
+                    # Limit temporary vocabulary tensors during teacher inference.
+                    chunked = not torch.is_grad_enabled()
+                    if chunked:
+                        log_probs = torch.cat(
+                            [
+                                logprobs_from_logits(x, y)
+                                for x, y in zip(
+                                    logits.split(128, 1), micro_batch["responses"].split(128, 1), strict=True
+                                )
+                            ],
+                            dim=1,
+                        )
+                    else:
+                        log_probs = logprobs_from_logits(logits, micro_batch["responses"])
                     if compute_all_logps:
                         all_logps = torch.log_softmax(logits, dim=-1)
                     if use_topk:
@@ -531,7 +545,12 @@ class DataParallelPPOActor(BasePPOActor):
                             topk_logits, topk_indices = torch.topk(logits, topk, dim=-1)
                         else:
                             topk_logits = torch.gather(logits, dim=-1, index=topk_indices)
-                        logsumexp = torch.logsumexp(logits, dim=-1, keepdim=True)
+                        if chunked:
+                            logsumexp = torch.cat(
+                                [torch.logsumexp(x, dim=-1, keepdim=True) for x in logits.split(128, 1)], dim=1
+                            )
+                        else:
+                            logsumexp = torch.logsumexp(logits, dim=-1, keepdim=True)
                         topk_logps = topk_logits - logsumexp
                     if calculate_entropy:
                         if not self.config.entropy_checkpointing:
@@ -617,9 +636,7 @@ class DataParallelPPOActor(BasePPOActor):
         temperature = data.meta_info["temperature"]  # temperature must be in the data.meta_info to avoid silent error
         use_dynamic_bsz = data.meta_info["use_dynamic_bsz"]
         pad_token_id = data.meta_info.get("pad_token_id", 0)
-        has_multi_modal_inputs = self._has_non_empty_multi_modal_inputs(
-            data.non_tensor_batch.get("multi_modal_inputs")
-        )
+        has_multi_modal_inputs = self._has_non_empty_multi_modal_inputs(data.non_tensor_batch.get("multi_modal_inputs"))
 
         select_keys = ["responses", "input_ids", "attention_mask", "position_ids"]
         non_tensor_select_keys = ["multi_modal_inputs"] if has_multi_modal_inputs else []
@@ -690,9 +707,13 @@ class DataParallelPPOActor(BasePPOActor):
                 "teacher_position_ids",
                 "self_distillation_mask",
             }
+            if self_distillation_cfg.get("peer_sync_interval", 0):
+                self_distillation_required_keys.add("peer_success")
             if self_distillation_cfg.get("grpo_on_success", False):
                 self_distillation_required_keys.add("grpo_success_mask")
-            assert self_distillation_required_keys.issubset(set(data.batch.keys())), f"Missing required keys: {self_distillation_required_keys - set(data.batch.keys())}"
+            assert self_distillation_required_keys.issubset(set(data.batch.keys())), (
+                f"Missing required keys: {self_distillation_required_keys - set(data.batch.keys())}"
+            )
 
         select_keys = [
             "responses",
@@ -717,9 +738,7 @@ class DataParallelPPOActor(BasePPOActor):
         if "rollout_log_probs" in data.batch.keys():
             select_keys.append("rollout_log_probs")
 
-        has_multi_modal_inputs = self._has_non_empty_multi_modal_inputs(
-            data.non_tensor_batch.get("multi_modal_inputs")
-        )
+        has_multi_modal_inputs = self._has_non_empty_multi_modal_inputs(data.non_tensor_batch.get("multi_modal_inputs"))
         non_tensor_select_keys = []
         if has_multi_modal_inputs:
             non_tensor_select_keys.append("multi_modal_inputs")
@@ -764,7 +783,9 @@ class DataParallelPPOActor(BasePPOActor):
                     loss_agg_mode = self.config.loss_agg_mode
 
                     calculate_entropy = self.config.calculate_entropy or (entropy_coeff != 0)
-                    self_distillation_mask = model_inputs.get("self_distillation_mask") if self_distillation_enabled else None
+                    self_distillation_mask = (
+                        model_inputs.get("self_distillation_mask") if self_distillation_enabled else None
+                    )
                     if self_distillation_enabled:
                         assert not has_multi_modal_inputs, "Multi-modal inputs are not supported for distillation"
 
@@ -777,8 +798,14 @@ class DataParallelPPOActor(BasePPOActor):
                     if teacher_regularization == "trust-region" and self.use_fused_kernels:
                         raise ValueError("trust-region teacher requires disabling fused kernels to access logits.")
                     # all return: (bsz, response_length)
-                    return_all_logps = self_distillation_cfg.full_logit_distillation and not self_distillation_cfg.distillation_topk
-                    distill_topk = self_distillation_cfg.distillation_topk if self_distillation_cfg.full_logit_distillation else None
+                    return_all_logps = (
+                        self_distillation_cfg.full_logit_distillation and not self_distillation_cfg.distillation_topk
+                    )
+                    distill_topk = (
+                        self_distillation_cfg.distillation_topk
+                        if self_distillation_cfg.full_logit_distillation
+                        else None
+                    )
                     outputs = self._forward_micro_batch(
                         model_inputs,
                         temperature=temperature,
@@ -818,7 +845,9 @@ class DataParallelPPOActor(BasePPOActor):
                         if teacher_regularization == "trust-region" and (
                             self.teacher_module is None or self.teacher_module is self.actor_module
                         ):
-                            raise ValueError("trust-region teacher requires a separate teacher_module in the actor worker.")
+                            raise ValueError(
+                                "trust-region teacher requires a separate teacher_module in the actor worker."
+                            )
                         with torch.no_grad():
                             teacher_outputs = self._forward_micro_batch(
                                 teacher_inputs,
@@ -843,6 +872,7 @@ class DataParallelPPOActor(BasePPOActor):
                             student_topk_log_probs=student_topk_logps,
                             teacher_topk_log_probs=teacher_topk_logps,
                             self_distillation_mask=self_distillation_mask,
+                            peer_success=model_inputs.get("peer_success"),
                             loss_agg_mode=loss_agg_mode,
                             rollout_is_weights=rollout_is_weights,
                         )
@@ -855,7 +885,11 @@ class DataParallelPPOActor(BasePPOActor):
                                 pg_loss = pg_loss * active_tokens.sum() / response_mask.sum().clamp(min=1)
                             elif loss_agg_mode in ("seq-mean-token-sum", "seq-mean-token-mean"):
                                 active_rows = response_mask.any(dim=-1)
-                                pg_loss = pg_loss * (active_rows * self_distillation_mask).sum() / active_rows.sum().clamp(min=1)
+                                pg_loss = (
+                                    pg_loss
+                                    * (active_rows * self_distillation_mask).sum()
+                                    / active_rows.sum().clamp(min=1)
+                                )
 
                             pg_metrics["self_distillation/loss"] = pg_loss.detach().item()
                             pg_metrics["self_distillation/success_grpo_loss"] = 0.0
@@ -946,5 +980,14 @@ class DataParallelPPOActor(BasePPOActor):
                 append_to_dict(metrics, mini_batch_metrics)
         self.actor_optimizer.zero_grad()
         if did_update:
-            self._update_teacher()
+            interval = self_distillation_cfg.get("peer_sync_interval", 0) if self_distillation_enabled else 0
+            if interval:
+                from verl.trainer.ppo.peer_distillation import sync_teacher
+
+                refresh = data.meta_info["training_step"] % interval == 0
+                if refresh:
+                    sync_teacher(self.teacher_module, self.actor_module)
+                append_to_dict(metrics, {"peer/teacher_updated": float(refresh)})
+            else:
+                self._update_teacher()
         return metrics

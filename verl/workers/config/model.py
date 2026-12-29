@@ -76,9 +76,10 @@ class HFModelConfig(BaseConfig):
 
     # TODO: unify fsdp and megatron lora config
     # fsdp lora related. We may setup a separate config later
+    merge_lora_for_rollout: bool = False
     lora_rank: int = 0
     lora_alpha: int = 16
-    target_modules: Optional[str] = "all-linear"
+    target_modules: Any = "all-linear"  # PEFT accepts a regex or a list of module suffixes.
 
     exclude_modules: Optional[str] = None
 
@@ -96,6 +97,10 @@ class HFModelConfig(BaseConfig):
     tiled_mlp: dict = field(default_factory=lambda: {"enabled": False, "num_shards": 4})
 
     architectures: Optional[list[str]] = None
+
+    @property
+    def use_vllm_lora(self):
+        return self.lora_rank > 0 and not self.merge_lora_for_rollout and self.hf_config.model_type != "gemma4_unified"
 
     def __post_init__(self):
         import_external_libs(self.external_lib)

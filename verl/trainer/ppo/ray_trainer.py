@@ -28,7 +28,6 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pprint import pprint
-from string import Template
 from typing import Any, Optional
 
 import numpy as np
@@ -67,13 +66,12 @@ from verl.utils.checkpoint.checkpoint_manager import find_latest_ckpt_path, shou
 from verl.utils.config import omega_conf_to_dataclass
 from verl.utils.debug import marked_timer
 from verl.utils.import_utils import load_class_from_fqn
-from verl.utils.model import compute_position_id_with_mask
 from verl.utils.metric import reduce_metrics
+from verl.utils.model import compute_position_id_with_mask
 from verl.utils.py_functional import rename_dict
 from verl.utils.rollout_skip import RolloutSkip
 from verl.utils.seqlen_balancing import calculate_workload, get_seqlen_balanced_partitions, log_seqlen_unbalance
 from verl.utils.torch_functional import masked_mean
-from verl.utils.torch_functional import postprocess_data
 from verl.utils.tracking import ValidationGenerationsLogger
 from verl.workers.config import FSDPEngineConfig
 from verl.workers.utils.padding import left_right_2_no_padding, no_padding_2_padding
@@ -631,9 +629,7 @@ class RayPPOTrainer:
 
     @staticmethod
     def _collect_feedback(
-        include_environment_feedback: bool,
-        reward_extra_infos_dict: Optional[dict[str, Any]],
-        batch_size: int
+        include_environment_feedback: bool, reward_extra_infos_dict: Optional[dict[str, Any]], batch_size: int
     ) -> list[Any]:
         """
         Collect environment feedback from reward_extra_infos_dict.
@@ -667,15 +663,13 @@ class RayPPOTrainer:
         uids = group_ids if group_ids is not None else batch.non_tensor_batch["uid"]
         success_by_uid: dict[Any, list[int]] = defaultdict(list)
         for idx, uid in enumerate(uids):
-            if seq_scores[idx] >= success_reward_threshold and (
-                reference_eligible is None or reference_eligible[idx]
-            ):
+            if seq_scores[idx] >= success_reward_threshold and (reference_eligible is None or reference_eligible[idx]):
                 success_by_uid[uid].append(idx)
         return success_by_uid
 
     def _decode_rollout_responses(self, batch: DataProto) -> list[str]:
         responses = batch.batch["responses"].detach().cpu()
-        masks = batch.batch["attention_mask"][:, -responses.shape[1]:].detach().cpu().bool()
+        masks = batch.batch["attention_mask"][:, -responses.shape[1] :].detach().cpu().bool()
         response_ids = [ids[mask].tolist() for ids, mask in zip(responses, masks, strict=True)]
         return self.tokenizer.batch_decode(response_ids, skip_special_tokens=True)
 
@@ -693,7 +687,7 @@ class RayPPOTrainer:
         metrics = {}
         for code, rows in rows_by_language.items():
             names = ("reward_mean", "boxed_fraction", "answer_colon_fraction")
-            for metric, values in zip(names, zip(*rows), strict=True):
+            for metric, values in zip(names, zip(*rows, strict=False), strict=True):
                 metrics[f"rollout/{code}/{metric}"] = sum(values) / len(rows)
         return metrics
 
@@ -727,7 +721,6 @@ class RayPPOTrainer:
         else:
             return None, False, None
         return response_texts[solution_idx], successful, solution_idx
-
 
     def _maybe_build_self_distillation_batch(
         self,
@@ -777,8 +770,10 @@ class RayPPOTrainer:
         parallel_batching = self.config.data.get("parallel_group_batching", {}).get("enabled", False)
         if parallel_batching or reference_language != "any" or allow_unverified_fallback:
             for key, values in ((group_key, group_ids), (language_key, languages)):
-                if values is None or len(values) != batch_size or any(
-                    str(value).strip().lower() in {"", "nan", "none", "<na>"} for value in values
+                if (
+                    values is None
+                    or len(values) != batch_size
+                    or any(str(value).strip().lower() in {"", "nan", "none", "<na>"} for value in values)
                 ):
                     raise ValueError(f"Multilingual SDPO requires a non-empty {key!r} for every rollout.")
 
@@ -809,39 +804,54 @@ class RayPPOTrainer:
             ],
         )
         language_codes = [self._language_code(language) for language in languages] if languages is not None else None
-        english_by_group = defaultdict(list)
-        if language_codes is not None:
-            for i, (group_id, code) in enumerate(zip(group_ids, language_codes, strict=True)):
-                if code == "en" and response_texts[i]:
-                    english_by_group[group_id].append(i)
-
-        grpo_on_success = self_distillation_cfg.get("grpo_on_success", False)
+        peer_success = None
         grpo_mask = None
-        if grpo_on_success:
-            grpo_mask = reward_tensor.sum(dim=-1) >= self_distillation_cfg.success_reward_threshold
-        grpo_rows = grpo_mask.detach().cpu().tolist() if grpo_mask is not None else [False] * batch_size
+        if self_distillation_cfg.get("peer_sync_interval", 0):
+            from verl.trainer.ppo.peer_distillation import peer_targets
 
-        demonstrations = [
-            (None, False, None)
-            if grpo_rows[i]
-            else self._get_solution(
-                i,
-                success_by_uid,
-                group_ids,
-                response_texts,
-                self_distillation_cfg.dont_reprompt_on_self_success,
-                english_by_group,
-                reference_language,
-                allow_unverified_fallback,
+            if language_codes is None:
+                raise ValueError("Peer distillation requires rollout languages")
+            peer_success = reward_tensor.sum(-1) >= self_distillation_cfg.success_reward_threshold
+            predictions = (reward_extra_infos_dict or {}).get("pred", [None] * batch_size)
+            demonstrations, feedback_list = peer_targets(
+                peer_success.tolist(), group_ids, language_codes, success_by_uid, response_texts, predictions
             )
-            for i in range(batch_size)
-        ]
+            feedback_used = [hint is not None for hint in feedback_list]
+        else:
+            english_by_group = defaultdict(list)
+            if language_codes is not None:
+                for i, (group_id, code) in enumerate(zip(group_ids, language_codes, strict=True)):
+                    if code == "en" and response_texts[i]:
+                        english_by_group[group_id].append(i)
 
-        feedback_only_without_solution = self_distillation_cfg.get("environment_feedback_only_without_solution", False)
-        feedback_used = [
-            not grpo_row and feedback is not None and (not feedback_only_without_solution or not successful)
-            for grpo_row, feedback, (_, successful, _) in zip(grpo_rows, feedback_list, demonstrations, strict=True)
-        ]
+            grpo_on_success = self_distillation_cfg.get("grpo_on_success", False)
+            if grpo_on_success:
+                grpo_mask = reward_tensor.sum(dim=-1) >= self_distillation_cfg.success_reward_threshold
+            grpo_rows = grpo_mask.detach().cpu().tolist() if grpo_mask is not None else [False] * batch_size
+
+            demonstrations = [
+                (None, False, None)
+                if grpo_rows[i]
+                else self._get_solution(
+                    i,
+                    success_by_uid,
+                    group_ids,
+                    response_texts,
+                    self_distillation_cfg.dont_reprompt_on_self_success,
+                    english_by_group,
+                    reference_language,
+                    allow_unverified_fallback,
+                )
+                for i in range(batch_size)
+            ]
+
+            feedback_only_without_solution = self_distillation_cfg.get(
+                "environment_feedback_only_without_solution", False
+            )
+            feedback_used = [
+                not grpo_row and feedback is not None and (not feedback_only_without_solution or not successful)
+                for grpo_row, feedback, (_, successful, _) in zip(grpo_rows, feedback_list, demonstrations, strict=True)
+            ]
 
         def _build_teacher_message(i: int) -> list[dict]:
             original_messages = list(batch.non_tensor_batch["raw_prompt"][i])
@@ -883,10 +893,10 @@ class RayPPOTrainer:
 
             # build feedback section
             feedback_section = ""
-            if use_feedback:
-                feedback_section = self_distillation_cfg.feedback_template.format(
-                    feedback_raw=feedback_list[i]
-                )
+            if use_feedback and peer_success is not None:
+                feedback_section = f"\n\n{feedback_list[i]}\n"
+            elif use_feedback:
+                feedback_section = self_distillation_cfg.feedback_template.format(feedback_raw=feedback_list[i])
 
             # combine solution and feedback sections
             if reasoning_only and has_solution:
@@ -929,9 +939,7 @@ class RayPPOTrainer:
 
         dump_count = self_distillation_cfg.get("log_teacher_prompts", 0)
         if dump_count > 0 and self.global_steps == 1:
-            sampled_rows = sorted(
-                range(batch_size), key=lambda i: demonstrations[i][2] is None
-            )[:dump_count]
+            sampled_rows = sorted(range(batch_size), key=lambda i: demonstrations[i][2] is None)[:dump_count]
             for i in sampled_rows:
                 source = demonstrations[i][2]
                 print(
@@ -948,7 +956,10 @@ class RayPPOTrainer:
         teacher_position_ids = compute_position_id_with_mask(teacher_attention_mask)
 
         self_distillation_mask = torch.tensor(
-            [solution is not None or used for (solution, _, _), used in zip(demonstrations, feedback_used, strict=True)],
+            [
+                solution is not None or used
+                for (solution, _, _), used in zip(demonstrations, feedback_used, strict=True)
+            ],
             dtype=torch.float32,
             device=device,
         )
@@ -974,10 +985,12 @@ class RayPPOTrainer:
             for code in set(language_codes):
                 targets = [i for i, language in enumerate(language_codes) if language == code]
                 references = [demonstrations[i][2] for i in targets]
-                metrics[f"self_distillation/{code}/demo_fraction"] = sum(i is not None for i in references) / len(targets)
-                metrics[f"self_distillation/{code}/english_demo_fraction"] = (
-                    sum(i is not None and language_codes[i] == "en" for i in references) / len(targets)
+                metrics[f"self_distillation/{code}/demo_fraction"] = sum(i is not None for i in references) / len(
+                    targets
                 )
+                metrics[f"self_distillation/{code}/english_demo_fraction"] = sum(
+                    i is not None and language_codes[i] == "en" for i in references
+                ) / len(targets)
         if grpo_mask is not None:
             metrics["self_distillation/grpo_sample_fraction"] = sum(grpo_rows) / batch_size
         tensors = {
@@ -988,10 +1001,17 @@ class RayPPOTrainer:
         }
         if grpo_mask is not None:
             tensors["grpo_success_mask"] = grpo_mask.to(device)
+        if peer_success is not None:
+            success = peer_success.to(device)
+            tensors["peer_success"] = success
+            metrics["peer/answer_only_fraction"] = sum(feedback_used) / batch_size
+            metrics["peer/forward_fraction"] = (success * self_distillation_mask).mean().item()
+            metrics["peer/reverse_fraction"] = (~success * self_distillation_mask).mean().item()
         return DataProto.from_dict(tensors=tensors), metrics
 
     def _get_gen_batch(self, batch: DataProto) -> DataProto:
-        retained_keys = {"data_source", "reward_model", "extra_info", "uid", "raw_prompt"}
+        # Per-language validation reads the original batch after generation for every loss mode.
+        retained_keys = {"data_source", "reward_model", "extra_info", "uid", "raw_prompt", "language"}
         actor_config = self.config.actor_rollout_ref.actor
         if actor_config.policy_loss.get("loss_mode") == "sdpo":
             distillation_config = actor_config.get("self_distillation") or {}
@@ -1113,7 +1133,12 @@ class RayPPOTrainer:
             if "__num_turns__" in test_batch.non_tensor_batch:
                 sample_turns.append(test_batch.non_tensor_batch["__num_turns__"])
 
-            data_source_lst.append(test_batch.non_tensor_batch.get("data_source", ["unknown"] * reward_tensor.shape[0]))
+            sources = test_batch.non_tensor_batch.get("data_source", ["unknown"] * reward_tensor.shape[0])
+            if self.config.trainer.get("validation_by_language", False):
+                # Group metrics after scoring so the reward router still sees the original source.
+                languages = test_batch.non_tensor_batch["language"]
+                sources = [f"{src}_{lang}" for src, lang in zip(sources, languages, strict=True)]
+            data_source_lst.append(sources)
 
         self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
 
@@ -1690,6 +1715,7 @@ class RayPPOTrainer:
 
     def _update_actor(self, batch: DataProto) -> DataProto:
         rollout_config = self.config.actor_rollout_ref.rollout
+        batch.meta_info["training_step"] = self.global_steps
         batch.meta_info["multi_turn"] = rollout_config.multi_turn.enable
         # TODO: Make "temperature" single source of truth from generation.
         batch.meta_info["temperature"] = rollout_config.temperature
@@ -1987,6 +2013,11 @@ class RayPPOTrainer:
                                 from verl.utils.debug.metrics import calculate_debug_metrics
 
                                 metrics.update(calculate_debug_metrics(batch))
+                                peer_config = self.config.actor_rollout_ref.actor.get("self_distillation") or {}
+                                if self.global_steps == 1 and peer_config.get("peer_sync_interval", 0):
+                                    gap = metrics["training/rollout_probs_diff_mean"]
+                                    if not gap < 0.02:
+                                        raise RuntimeError(f"Step 1 rollout probability mismatch: {gap}")
 
                     assert "old_log_probs" in batch.batch, f'"old_log_prob" not in {batch.batch.keys()=}'
 

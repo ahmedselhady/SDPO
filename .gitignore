@@ -135,3 +135,11 @@ Dockerfile.gh200-ofi
 DOCKER_PLAN_GH200.md
 
 **/.slurm/**
+
+# Local agent settings, credentials and cluster output
+/.aws/
+/.codex/
+/.agents/
+/uv-sync.err
+/slurm-*.out
+/slurm-*.err

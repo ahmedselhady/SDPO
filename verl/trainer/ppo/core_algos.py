@@ -23,6 +23,7 @@ __all__ = ["register_adv_est", "get_adv_estimator_fn", "AdvantageEstimator"]
 from collections import defaultdict
 from enum import Enum
 from typing import Any, Callable, Optional
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -1095,6 +1096,7 @@ def compute_self_distillation_loss(
     self_distillation_mask: Optional[torch.Tensor] = None,
     loss_agg_mode: str = "token-mean",
     rollout_is_weights: Optional[torch.Tensor] = None,
+    peer_success: Optional[torch.Tensor] = None,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
 
     metrics = {}
@@ -1114,7 +1116,8 @@ def compute_self_distillation_loss(
                 # log(1 - sum(p_i)) = log(1 - exp(log_sum_exp(log(p_i))))
                 log_s = torch.logsumexp(log_probs, dim=-1, keepdim=True)
                 log_s = torch.clamp(log_s, max=-1e-7)  # Clamp to avoid log_s >= 0 (which implies sum(probs) >= 1)
-                tail_log = torch.log(-torch.expm1(log_s))  # We use the identity: 1 - exp(x) = -(exp(x) - 1); torch.expm1(x) computes (e^x - 1) with high precision for small x.
+                # expm1 retains precision when the selected mass approaches one.
+                tail_log = torch.log(-torch.expm1(log_s))
                 return torch.cat([log_probs, tail_log], dim=-1)
 
             def renorm_topk_log_probs(logp: torch.Tensor) -> torch.Tensor:
@@ -1135,14 +1138,19 @@ def compute_self_distillation_loss(
             student_distill_log_probs = student_all_log_probs
             teacher_distill_log_probs = teacher_all_log_probs
 
-        if self_distillation_config.alpha == 0.0:
+        if peer_success is not None:
+            # F.kl_div(input, target) computes KL(target || input).
+            forward = peer_success[:, None, None]
             kl_loss = F.kl_div(
-                student_distill_log_probs, teacher_distill_log_probs, reduction="none", log_target=True
+                torch.where(forward, student_distill_log_probs, teacher_distill_log_probs),
+                torch.where(forward, teacher_distill_log_probs, student_distill_log_probs),
+                reduction="none",
+                log_target=True,
             )
+        elif self_distillation_config.alpha == 0.0:
+            kl_loss = F.kl_div(student_distill_log_probs, teacher_distill_log_probs, reduction="none", log_target=True)
         elif self_distillation_config.alpha == 1.0:
-            kl_loss = F.kl_div(
-                teacher_distill_log_probs, student_distill_log_probs, reduction="none", log_target=True
-            )
+            kl_loss = F.kl_div(teacher_distill_log_probs, student_distill_log_probs, reduction="none", log_target=True)
         else:
             # Compute the log of the mixture distribution
             # log(a + b) = log(exp(log(a)) + exp(log(b))) -> for mixture
@@ -1152,7 +1160,9 @@ def compute_self_distillation_loss(
                 device=student_distill_log_probs.device,
             )
             mixture_log_probs = torch.logsumexp(
-                torch.stack([student_distill_log_probs + torch.log(1 - alpha), teacher_distill_log_probs + torch.log(alpha)]),
+                torch.stack(
+                    [student_distill_log_probs + torch.log(1 - alpha), teacher_distill_log_probs + torch.log(alpha)]
+                ),
                 dim=0,
             )
             kl_teacher = F.kl_div(mixture_log_probs, teacher_distill_log_probs, reduction="none", log_target=True)
