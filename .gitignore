@@ -143,3 +143,6 @@ DOCKER_PLAN_GH200.md
 /uv-sync.err
 /slurm-*.out
 /slurm-*.err
+
+# Local Apptainer images, container environment and Python overlays
+/runtime/

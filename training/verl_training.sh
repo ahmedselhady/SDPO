@@ -24,4 +24,10 @@ echo "Config: $CONFIG_NAME"
 echo "Task: $TASK"
 echo "Arguments: $@"
 
-python -m verl.trainer.main_ppo --config-name $CONFIG_NAME "$@"
+case "$CONFIG_NAME" in
+    ppo_trainer|sdpo|baseline_grpo)
+        set -- actor_rollout_ref.actor.fsdp_config.optimizer_offload=True "$@"
+        ;;
+esac
+
+python -m verl.trainer.main_ppo --config-name "$CONFIG_NAME" "$@"

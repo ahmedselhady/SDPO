@@ -42,8 +42,8 @@ POLYMATH_TASKS=(
 )
 
 EVAL_TASKS=(
-    # "${MACEREASON_TASKS[@]}"
+    "${MACEREASON_TASKS[@]}"
     # "${MGPQA_TASKS[@]}"
-    "${POLYMATH_TASKS[@]}"
+    # "${POLYMATH_TASKS[@]}"
 )
     # "${MMLU_PROX_TASKS[@]}"

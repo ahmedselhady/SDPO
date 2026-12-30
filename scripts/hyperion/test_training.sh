@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export HOME=$tmp PATH="$tmp/bin:$PATH" RUN_ID=test
-mkdir -p "$tmp"/{bin,scripts/hyperion/train,verl/trainer/ppo,.slurm/gemma4-12b-runtime,datasets}
+mkdir -p "$tmp"/{bin,scripts/hyperion/train,verl/trainer/ppo,runtime/gemma4-12b-runtime,runtime/container-venv,datasets}
 cp scripts/hyperion/train/xsdpo.sh "$tmp/scripts/hyperion/train/"
 cp scripts/macereason_training.sh "$tmp/scripts/"
 # No downloaded dataset or credentials are required.
@@ -15,10 +15,11 @@ echo train > "$fixture/train.parquet"
 echo test > "$fixture/test.parquet"
 (cd "$fixture" && sha256sum train.parquet test.parquet > data.sha256)
 cd "$tmp"
-touch verl/trainer/ppo/peer_distillation.py .slurm/gemma4-12b-runtime/vllm-v0.23.0.sif pyvenv.cfg
+touch verl/trainer/ppo/peer_distillation.py runtime/gemma4-12b-runtime/vllm-v0.23.0.sif runtime/container-venv/pyvenv.cfg
 echo HF_TOKEN=test > .env
 launcher=scripts/hyperion/train/xsdpo.sh
-export HF_HOME=$tmp/cache SDPO_CONTAINER_ENV=$tmp SDPO_CONTAINER_IMAGE=$tmp/.slurm/gemma4-12b-runtime/vllm-v0.23.0.sif
+unset SDPO_CONTAINER_ENV SDPO_CONTAINER_IMAGE
+export HF_HOME=$tmp/cache
 mock() { printf '#!/bin/bash\n%s\n' "$2" > "bin/$1"; chmod +x "bin/$1"; }
 mock slack_notify.py 'echo "$*" >> "$HOME/notices"'
 mock sbatch 'echo "$*" >> "$HOME/calls"; echo 123'
@@ -36,7 +37,7 @@ for model in E4B OLMo 12B; do
     "$launcher" "$model"
     export EXPERIMENT="XSDPO-$model-full-peer2-lr1e-6-test" SLURM_JOB_NAME="xs-$model"
     export CHECKPOINT_DIR=$tmp/checkpoints/$EXPERIMENT
-    "$CHECKPOINT_DIR/xsdpo.sh" --worker "$model"
+    "$launcher" --worker "$model"
     grep -q "Submitted $EXPERIMENT" notices
     grep -q "Starting $EXPERIMENT" notices
 done
@@ -45,8 +46,8 @@ grep -q 'actor_rollout_ref.model.path=allenai/Olmo-3-7B-Instruct .*trainer.nnode
 grep -q 'job-name=xs-OLMo .*--worker OLMo' calls
 mkdir -p "$CHECKPOINT_DIR/global_step_10/actor"
 echo 10 > "$CHECKPOINT_DIR/latest_checkpointed_iteration.txt"
-"$CHECKPOINT_DIR/xsdpo.sh" --after 12B 123 0
-"$CHECKPOINT_DIR/xsdpo.sh" --worker 12B
+"$launcher" --after 12B 123 0
+"$launcher" --worker 12B
 grep -q 'trainer.resume_mode=auto' commands
 grep -q 'trainer.val_before_train=False' commands
 grep -q '123[[:space:]]123[[:space:]]10' "$CHECKPOINT_DIR/jobs.tsv"

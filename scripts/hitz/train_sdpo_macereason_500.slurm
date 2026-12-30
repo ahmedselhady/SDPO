@@ -115,6 +115,7 @@ python -m verl.trainer.main_ppo --config-name sdpo \
     "data.parallel_group_batching.group_key=parallel_id" \
     "actor_rollout_ref.model.path=$MODEL_PATH" \
     "actor_rollout_ref.rollout.n=8" \
+    "actor_rollout_ref.actor.fsdp_config.optimizer_offload=True" \
     "actor_rollout_ref.actor.ppo_mini_batch_size=28" \
     "trainer.project_name=SDPO-multilingual" \
     "trainer.group_name=macereason-math-500" \
@@ -122,9 +123,9 @@ python -m verl.trainer.main_ppo --config-name sdpo \
     "trainer.nnodes=1" \
     "trainer.n_gpus_per_node=2" \
     "trainer.total_epochs=1" \
-    "trainer.save_freq=100" \
-    "trainer.test_freq=-1" \
-    "trainer.val_before_train=False" \
+    "trainer.save_freq=25" \
+    "trainer.test_freq=25" \
+    "trainer.val_before_train=True" \
     "trainer.resume_mode=disable" \
     "trainer.default_local_dir=$CHECKPOINT_DIR" \
     "trainer.max_actor_ckpt_to_keep=2"

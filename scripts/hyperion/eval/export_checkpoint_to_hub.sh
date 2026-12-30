@@ -14,7 +14,7 @@ CHECKPOINT_DIR is a global_step directory containing actor/. Quote paths with sp
   HF_OUTPUT_DIR  Override the default <step>-hf directory beside the checkpoint.
   HF_TOKEN       Use a write token from the environment, repo .env, or cached login.
 
-New Hub repositories are private. A trailing " copy" is stripped from the step name.
+New Hub repositories are public. A trailing " copy" is stripped from the step name.
 EOF
 }
 
@@ -65,8 +65,8 @@ elif [[ -z "${HF_TOKEN:-}" && -f "$repo_root/.env" ]]; then
 fi
 
 module load Apptainer/1.4.5
-image="${SDPO_CONTAINER_IMAGE:-/scratch/asalem/SDPO-qwen35-vllm-0.19.1.sif}"
-runtime="${SDPO_CONTAINER_ENV:-/scratch/asalem/SDPO-qwen35-container-venv}"
+image="${SDPO_CONTAINER_IMAGE:-$repo_root/runtime/vllm-v0.19.1.sif}"
+runtime="${SDPO_CONTAINER_ENV:-$repo_root/runtime/container-venv}"
 cd "$repo_root"
 python_cmd=(apptainer exec --bind /scratch --bind "$(dirname "$output_dir")" "$image" "$runtime/bin/python")
 
@@ -95,7 +95,7 @@ from huggingface_hub import HfApi
 
 repo_id, folder = sys.argv[1:]
 api = HfApi()
-api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
+api.create_repo(repo_id, repo_type="model", private=False, exist_ok=True)
 api.upload_folder(repo_id=repo_id, repo_type="model", folder_path=folder)
 files = set(api.list_repo_files(repo_id=repo_id, repo_type="model"))
 assert {"config.json", "tokenizer.json"} <= files and any(

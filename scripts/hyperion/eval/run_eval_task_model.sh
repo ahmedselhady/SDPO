@@ -104,9 +104,17 @@ model_name="${model##*/}"
 model_output="$RESULTS_DIR/${model_name}"
 
 "$NOTIFY" "⚙️ $TAG evaluating $model on $task" || true
-"$LM_EVAL_ENV/bin/lm_eval" \
+launcher=("$LM_EVAL_ENV/bin/lm_eval")
+parallelize=True
+if [[ ${EVAL_PROCESSES:-1} == 2 ]]; then
+    # Accelerate detects torchrun ranks and splits examples between the two GPUs.
+    launcher=("$LM_EVAL_ENV/bin/python" -m torch.distributed.run --standalone --nproc-per-node=2 -m lm_eval)
+    parallelize=False
+    model_output="$model_output/$task"
+fi
+"${launcher[@]}" \
     --model hf \
-    --model_args "pretrained=$model,dtype=bfloat16,trust_remote_code=True,parallelize=True" \
+    --model_args "pretrained=$model,dtype=bfloat16,trust_remote_code=True,parallelize=$parallelize" \
     --tasks "$task" \
     --batch_size auto \
     --apply_chat_template \

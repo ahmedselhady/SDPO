@@ -504,6 +504,9 @@ class DataParallelPPOActor(BasePPOActor):
                 if self.use_fused_kernels:
                     extra_args["temperature"] = temperature
                     extra_args["return_dict"] = True
+                elif getattr(getattr(model, "config", None), "model_type", None) in ("gemma4", "gemma4_text"):
+                    # The last prompt position predicts the first response token.
+                    extra_args["logits_to_keep"] = response_length + 1
 
                 output = model(
                     input_ids=input_ids,

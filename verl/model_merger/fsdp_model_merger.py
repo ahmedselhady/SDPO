@@ -198,6 +198,12 @@ class FSDPModelMerger(BaseModelMerger):
                 else:
                     # 2-D list, FSDP + TP
                     raise NotImplementedError("FSDP + TP is not supported yet")
+            elif param_placements:
+                # DTensor-based checkpoints also store unsharded tensors on every rank.
+                replicas = state_dict[key]
+                if not all(torch.equal(replicas[0], replica) for replica in replicas[1:]):
+                    raise ValueError(f"Unsharded tensor {key} differs across ranks")
+                state_dict[key] = replicas[0]
             else:
                 state_dict[key] = torch.cat(state_dict[key], dim=0)
 

@@ -419,6 +419,11 @@ def create_rl_dataset(data_paths, data_config, tokenizer, processor, is_train=Tr
         dataset (Dataset): The dataset.
     """
 
+    # Hugging Face resolves the cwd even for absolute Parquet paths. Reset it
+    # separately for each split in case the Ray worker lost its inherited cwd.
+    if worker_dir := os.environ.get("XSDPO_WORKER_DIR"):
+        os.chdir(worker_dir)
+
     from verl.utils.dataset.rl_dataset import get_dataset_class
 
     # Get the dataset class

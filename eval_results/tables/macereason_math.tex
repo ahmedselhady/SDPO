@@ -3,14 +3,22 @@
 \hline
 Model & en & bn & de & es & fr & it & ja & ko & pt & ru & sw & te & th & zh & Avg \\
 \hline
+/scratch/asalem/repos/SDPO/checkpoints/macereason-math-300x5-gemma-4-E4B-it-lr3e-6-kl0.001-full-ref10752-k100-frozen-math-verify\_en\_only-alpha1.0/global\_step\_150-hf & 35.26 & 27.89 & 16.32 & 14.74 & 21.05 & 17.89 & 32.11 & 23.68 & 16.84 & 16.32 & 14.74 & 25.26 & 16.84 & 36.84 & 22.56 \\
+/scratch/asalem/repos/SDPO/checkpoints/macereason-math-750x5-gemma-4-E2B-it-lr3e-6-kl0.001-full-ref10752-k100-frozen-en\_only-alpha1.0/macereason-math-750x5-gemma-4-E2B-it-lr3e-6-kl0.001-full-ref10752-k100-frozen-en\_only-alpha1.0-global\_step\_125-hf & 45.26 & 26.32 & 34.21 & 29.47 & 39.47 & 27.89 & 38.42 & 27.89 & 40.00 & 35.26 & 14.74 & 31.05 & 18.95 & 35.26 & 31.73 \\
 Qwen/Qwen3.5-2B & 28.42 & 25.79 & 32.11 & 33.16 & 30.00 & 30.00 & 28.42 & 25.79 & 32.11 & 31.58 & 17.37 & 22.11 & 31.05 & 31.58 & 28.53 \\
 Qwen/Qwen3.5-4B & 20.53 & 23.16 & 18.95 & 26.32 & 20.53 & 19.47 & 17.89 & 17.37 & 25.26 & 18.95 & 12.11 & 26.84 & -- & -- & 20.61 \\
 Qwen/Qwen3.5-9B & 20.53 & 16.84 & 24.21 & 22.11 & 28.42 & 22.11 & 22.63 & 28.95 & 23.68 & 24.74 & 17.37 & 20.00 & 30.00 & 25.79 & 23.38 \\
+ahmedselhady/GRPO-Nemotron-1.5B-300x5-lr3e-6-kl0.001 & 40.53 & 41.58 & 53.16 & 43.16 & 47.37 & 46.32 & 50.53 & 44.74 & 45.26 & 38.42 & 16.84 & 27.89 & 43.68 & 43.68 & 41.65 \\
+ahmedselhady/XSDPO-Gemma-4-E2B-it-300x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en\_only-alpha1.0 & 42.63 & 26.32 & 23.16 & 21.58 & 36.32 & 22.63 & 36.84 & 26.32 & 36.32 & 28.42 & 16.32 & 32.11 & 17.89 & 27.37 & 28.16 \\
+ahmedselhady/XSDPO-Nemotron-1.5B-1000x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en\_only-alpha1.0-gs & 52.63 & 46.84 & 43.68 & 48.95 & 47.89 & 47.89 & 51.58 & 41.58 & 48.95 & 30.53 & 14.74 & 30.00 & 40.00 & 50.00 & 42.52 \\
+ahmedselhady/XSDPO-Nemotron-1.5B-300x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-any-alpha1.0 & -- & -- & 51.05 & 56.84 & 56.32 & 55.26 & 51.05 & 51.58 & 58.95 & 35.26 & 15.26 & 35.26 & 44.74 & 58.42 & 47.50 \\
 ahmedselhady/XSDPO-Nemotron-1.5B-300x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en\_only-alpha1 & 67.37 & 48.42 & 54.21 & 56.84 & 58.42 & 55.79 & 51.58 & 48.95 & 53.68 & 32.11 & 18.42 & 27.89 & 42.63 & 55.26 & 47.97 \\
 ahmedselhady/XSDPO-Nemotron-1.5B-500x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en\_only-alpha1 & 36.32 & 29.47 & 36.32 & 32.11 & 37.37 & 31.05 & 31.58 & 32.63 & 36.84 & 20.53 & 11.05 & 19.47 & 31.05 & 30.00 & 29.70 \\
 ahmedselhady/XSDPO-Nemotron-1.5B-750x5-lr3e-6-kl0.001-full-ref10752-k512-frozen-en\_only-alpha1.0 & 67.37 & 46.32 & 55.79 & 56.84 & 60.00 & 57.89 & 50.00 & 45.26 & 58.95 & 33.68 & 17.37 & 34.21 & 42.11 & 58.95 & 48.91 \\
 ahmedselhady/macereason-math-500x6-nemotron-1.5b-global\_step\_200 & 10.00 & 7.89 & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & 8.95 \\
 ahmedselhady/macereason-math-500x6-nemotron-1.5b-global\_step\_225 & 8.95 & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- & 8.95 \\
+allenai/Olmo-3-7B-Instruct & 13.16 & 2.11 & 8.95 & 10.00 & 12.63 & 9.47 & 8.95 & 10.53 & 11.05 & 11.05 & 6.84 & 4.74 & 8.42 & 10.53 & 9.17 \\
+google/gemma-4-E2B-it & 37.89 & 24.21 & 24.21 & 25.79 & 43.16 & 31.05 & 36.84 & 27.89 & 36.84 & 33.68 & 16.32 & 27.37 & 22.63 & 35.79 & 30.26 \\
 nvidia/Nemotron-Research-Reasoning-Qwen-1.5B & 48.42 & 33.68 & 51.58 & 47.89 & 53.16 & 45.79 & 47.37 & 38.95 & 50.53 & 50.53 & 16.84 & 22.63 & 42.11 & 50.00 & 42.82 \\
 \hline
 \end{tabular}

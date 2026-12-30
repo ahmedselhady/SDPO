@@ -18,6 +18,10 @@ TASKS = (
     (r"mmlu_prox_([a-z]{2,3})", "mmlu_prox", ""),
     (r"mgpqa_main_native_cot_zeroshot_([a-z]{2,3})", "mgpqa", "Native CoT"),
     (r"mgpqa_main_english_cot_zeroshot_([a-z]{2,3})", "mgpqa", "English CoT"),
+    *(
+        (rf"polymath_([a-z]{{2,3}})_{difficulty}", "polymath", difficulty.capitalize())
+        for difficulty in ("low", "medium", "high", "top")
+    ),
 )
 
 LATEX_ESCAPE = str.maketrans({
@@ -46,6 +50,7 @@ def load_scores(results_dir):
                         for key, value in metrics.items()
                         if "," in key
                         and not key.split(",", 1)[0].endswith("_stderr")
+                        and (benchmark != "polymath" or key.startswith("accuracy,"))
                         and type(value) in (int, float)
                         and math.isfinite(value)
                     ),
@@ -59,12 +64,16 @@ def load_scores(results_dir):
     return scores
 
 
-def render_table(scores, variant):
+def render_table(scores, variant, benchmark):
     models = sorted({model for model, _ in scores})
     languages = sorted({language for _, language in scores}, key=lambda lang: (lang != "en", lang))
     end_row = r" \\"
     columns = len(languages) + 2
-    lines = ["% Highest score across metrics and runs (percent)", r"\begin{tabular}{l" + "r" * (columns - 1) + "}", r"\hline"]
+    score_description = (
+        "Highest accuracy across filters and runs" if benchmark == "polymath"
+        else "Highest score across metrics and runs"
+    )
+    lines = [f"% {score_description} (percent)", r"\begin{tabular}{l" + "r" * (columns - 1) + "}", r"\hline"]
     if variant:
         lines.append(r"\multicolumn{" + str(columns) + "}{l}{" + variant + "}" + end_row)
     lines.extend([" & ".join(["Model"] + languages + ["Avg"]) + end_row, r"\hline"])
@@ -94,7 +103,7 @@ def main():
     for _, benchmark, variant in TASKS:
         cells = scores.get((benchmark, variant))
         if cells:
-            tables[benchmark].append(render_table(cells, variant))
+            tables[benchmark].append(render_table(cells, variant, benchmark))
 
     output_dir = args.output_dir or args.results_dir / "tables"
     output_dir.mkdir(parents=True, exist_ok=True)
